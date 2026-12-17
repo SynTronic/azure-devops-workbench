@@ -5,14 +5,9 @@ const provider = 'microsoft';
 /** The permissions VS Code asks the Microsoft account for; the identifier is that of Azure DevOps. */
 const scopes = ['499b84ac-1321-427f-aa17-267ca6975798/.default', 'offline_access'];
 
-/** VS Code keeps the session between its restarts, so nothing is stored here. */
+/** VS Code keeps the session between its restarts, so nothing is stored here. Rejects when VS Code cannot tell. */
 export async function isSignedIn(): Promise<boolean> {
-  try {
-    return (await currentSession()) !== undefined;
-  } catch {
-    // The Sign in button will meet the same trouble and explain it.
-    return false;
-  }
+  return (await currentSession()) !== undefined;
 }
 
 export async function getAccessToken(): Promise<string> {

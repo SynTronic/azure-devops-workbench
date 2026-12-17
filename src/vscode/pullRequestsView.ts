@@ -5,7 +5,7 @@ import { isSignedIn } from './authentication';
 type Node =
   | { is: 'allActive'; repository: Repository }
   | { is: 'pullRequest'; pullRequest: PullRequest }
-  | { is: 'signInWithAnotherAccount' };
+  | { is: 'signIn'; label: string };
 
 /** What the view holds; the welcome texts in package.json are chosen by it. */
 type State = 'signedOut' | 'noRepository' | 'lists';
@@ -48,8 +48,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       }
       case 'pullRequest':
         return pullRequestItem(node.pullRequest);
-      case 'signInWithAnotherAccount': {
-        const item = new vscode.TreeItem('Sign in with another account');
+      case 'signIn': {
+        const item = new vscode.TreeItem(node.label);
         item.iconPath = new vscode.ThemeIcon('account');
         item.command = { command: 'azureDevOpsWorkbench.signIn', title: 'Sign in' };
         return item;
@@ -59,16 +59,21 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getRoots(): Promise<Node[]> {
     const startedAt = this.refreshCount;
-    if (!(await isSignedIn())) return this.show('signedOut', [], startedAt);
+    try {
+      if (!(await isSignedIn())) return this.show('signedOut', [], startedAt);
+    } catch (error) {
+      const message = `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`;
+      return this.show('lists', [{ is: 'signIn', label: 'Sign in' }], startedAt, message);
+    }
     const repository = recognizeRepository(await this.getRemoteAddresses());
     if (!repository) return this.show('noRepository', [], startedAt);
     return this.show('lists', [{ is: 'allActive', repository }], startedAt);
   }
 
-  private async show(state: State, roots: Node[], startedAt: number): Promise<Node[]> {
+  private async show(state: State, roots: Node[], startedAt: number, message?: string): Promise<Node[]> {
     // A slower, earlier refresh must not replace what a later one has shown.
     if (startedAt !== this.refreshCount) return roots;
-    this.view.message = undefined;
+    this.view.message = message;
     await vscode.commands.executeCommand('setContext', 'azureDevOpsWorkbench.state', state);
     return roots;
   }
@@ -83,7 +88,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
       if (startedAt === this.refreshCount) this.view.message = (error as Error).message;
       return error instanceof Failure && error.kind === 'signInRefused'
-        ? [{ is: 'signInWithAnotherAccount' }]
+        ? [{ is: 'signIn', label: 'Sign in with another account' }]
         : [];
     }
   }
