@@ -9,7 +9,10 @@ interface NewPullRequest {
   status?: 'active' | 'completed' | 'abandoned';
 }
 
-/** A Pull Request in the shape Azure DevOps answers with. */
+/**
+ * A Pull Request in the shape Azure DevOps answers with.
+ * https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-7.1
+ */
 interface PullRequestResponse {
   pullRequestId: number;
   title: string;
@@ -18,7 +21,11 @@ interface PullRequestResponse {
   createdBy: { displayName: string };
 }
 
-/** How Azure DevOps turns away a request: with a 401, or with the sign-in page in place of the data. */
+/**
+ * How Azure DevOps turns away a request: with a 401, or with the sign-in page in place of the data.
+ * The reference names only the 401. The page under status 203 and the header with the reason are from memory and have not
+ * been seen in a real answer yet.
+ */
 type SignInRefusal = { with: 'status'; reason: string } | { with: 'sign-in page' };
 
 /**
@@ -56,6 +63,7 @@ export async function startFakeAzureDevOps() {
       answer(response, 404, { message: `The fake Azure DevOps has no answer for ${url.pathname}.` });
       return;
     }
+    // The reference names no error answers: the body with a message is from memory and has not been seen yet.
     const found = pullRequests.get(`${organization}/${project}/${repository}`);
     if (!found) {
       answer(response, 404, {
@@ -91,7 +99,7 @@ export async function startFakeAzureDevOps() {
       return {
         addPullRequest({ title, createdBy, isDraft = false, status = 'active' }: NewPullRequest): number {
           lastPullRequestId += 1;
-          // Azure DevOps answers with the newest Pull Request first.
+          // Newest first: the reference is silent, a real repository answered so.
           added.unshift({
             pullRequestId: lastPullRequestId,
             title,
