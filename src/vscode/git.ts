@@ -23,7 +23,7 @@ interface GitRepository {
   };
 }
 
-/** The remote addresses of the repositories open in VS Code, as Git finds them. */
+/** The remote addresses of each repository open in VS Code, as Git finds them. */
 export class RemoteAddresses implements vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
   private readonly subscriptions: vscode.Disposable[] = [this.changed];
@@ -46,8 +46,8 @@ export class RemoteAddresses implements vscode.Disposable {
     if (exports.enabled) await this.connect(exports.getAPI(1));
   }
 
-  get current(): string[] {
-    return (this.git?.repositories ?? []).flatMap(({ state }) =>
+  get current(): string[][] {
+    return (this.git?.repositories ?? []).map(({ state }) =>
       state.remotes.flatMap(({ fetchUrl }) => fetchUrl ?? []),
     );
   }
