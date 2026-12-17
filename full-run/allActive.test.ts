@@ -19,7 +19,8 @@ test('after signing in, All Active in the sidebar holds the Pull Requests of the
     { azureDevOps, remoteAddress: 'https://dev.azure.com/contoso/Fabrikam/_git/website' },
     async (window) => {
       await window.getByRole('tab', { name: 'Azure DevOps' }).click();
-      await window.getByRole('button', { name: 'Sign in' }).click();
+      // Exactly so: newer versions of VS Code have a “Sign In” of their own.
+      await window.getByRole('button', { name: 'Sign in', exact: true }).click();
       // VS Code itself asks whether the extension may use the account.
       await window.getByRole('button', { name: 'Allow' }).click();
 
