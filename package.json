@@ -1,0 +1,81 @@
+{
+  "name": "azure-devops-workbench",
+  "displayName": "Workbench for Azure DevOps",
+  "description": "Review pull requests and browse work items without leaving VS Code",
+  "version": "0.0.1",
+  "publisher": "syntronic",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SynTronic/azure-devops-workbench.git"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "azureDevOpsWorkbench",
+          "title": "Azure DevOps",
+          "icon": "$(git-pull-request)"
+        }
+      ]
+    },
+    "views": {
+      "azureDevOpsWorkbench": [
+        {
+          "id": "azureDevOpsWorkbench.pullRequests",
+          "name": "Pull Requests",
+          "icon": "$(git-pull-request)"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "azureDevOpsWorkbench.pullRequests",
+        "when": "azureDevOpsWorkbench.state == signedOut",
+        "contents": "You are not signed in to Azure DevOps.\n[Sign in](command:azureDevOpsWorkbench.signIn)"
+      },
+      {
+        "view": "azureDevOpsWorkbench.pullRequests",
+        "when": "azureDevOpsWorkbench.state == noRepository",
+        "contents": "No repository cloned from an https://dev.azure.com address is open. Open one to see its Pull Requests."
+      }
+    ],
+    "commands": [
+      {
+        "command": "azureDevOpsWorkbench.signIn",
+        "title": "Sign in",
+        "category": "Azure DevOps"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "esbuild src/vscode/extension.ts --bundle --platform=node --target=node20 --format=cjs --external:vscode --outfile=dist/extension.cjs",
+    "lint": "biome check --error-on-warnings",
+    "format": "biome check --write",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --out azure-devops-workbench.vsix"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "24.19.5",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

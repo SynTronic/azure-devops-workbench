@@ -2,7 +2,8 @@
 
 Review pull requests and browse work items without leaving VS Code.
 
-> **Status: in design.** There is no code to install yet.
+> **Status: early development.** It signs in with a Microsoft account and lists the active pull requests of the open
+> repository. It is not on the Marketplace yet.
 
 ## Planned for the first version
 
@@ -11,6 +12,22 @@ Review pull requests and browse work items without leaving VS Code.
 - **Work items**: your work items grouped by sprint, and a page for each with its description and comments.
 
 It works with Azure DevOps Services (`dev.azure.com`). Azure DevOps Server is not supported.
+
+## Development
+
+Node.js 24 is needed.
+
+```sh
+npm ci
+npm test             # the core against the fake Azure DevOps in fake/
+npm run lint         # npm run format fixes what it can
+npm run typecheck
+npm run package      # makes azure-devops-workbench.vsix
+code --install-extension azure-devops-workbench.vsix
+```
+
+`src/core` holds the behaviour and does not know VS Code exists; `src/vscode` connects it to VS Code. Continuous
+integration attaches an installable file to every run.
 
 ## Documents
 
