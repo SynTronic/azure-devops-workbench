@@ -14,7 +14,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ### Coding standards
 
-Reviewing a change: `REVIEW.md`.
+Code review: every change meets every rule in `CODING_STANDARDS.md`. Read it before judging a diff.
 
 ### VS Code's behaviour
 

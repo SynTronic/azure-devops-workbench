@@ -1,4 +1,4 @@
-# Review rules
+# Coding standards
 
 What a reviewer checks by judgement. `npm run check` enforces the rest.
 
