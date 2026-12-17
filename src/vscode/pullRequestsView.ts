@@ -5,7 +5,6 @@ import {
   Failure,
   idOf,
   type PullRequest,
-  type Recognized,
   type Repository,
   recognizeRepositories,
 } from '../core/index';
@@ -15,10 +14,10 @@ type Node =
   | { is: 'repository'; repository: Repository }
   | { is: 'allActive'; repository: Repository }
   | { is: 'pullRequest'; repository: Repository; pullRequest: PullRequest }
-  | { is: 'signInWithAnotherAccount' };
+  | { is: 'signIn'; label: string };
 
-/** The welcome text in package.json is chosen by it. */
-type State = 'signedOut' | 'signedIn';
+/** What the view holds; the welcome text in package.json is chosen by it. */
+type State = 'signedOut' | 'lists';
 
 export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<undefined>();
@@ -75,8 +74,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       }
       case 'pullRequest':
         return pullRequestItem(node.repository, node.pullRequest);
-      case 'signInWithAnotherAccount': {
-        const item = new vscode.TreeItem('Sign in with another account');
+      case 'signIn': {
+        const item = new vscode.TreeItem(node.label);
         item.iconPath = new vscode.ThemeIcon('account');
         item.command = { command: 'azureDevOpsWorkbench.signIn', title: 'Sign in' };
         return item;
@@ -86,22 +85,24 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getRoots(): Promise<Node[]> {
     const startedAt = this.refreshCount;
-    if (!(await isSignedIn())) return this.show('signedOut', { repositories: [] }, startedAt);
-    return this.show('signedIn', recognizeRepositories(await this.getRemoteAddresses()), startedAt);
-  }
-
-  private async show(
-    state: State,
-    { repositories, explanation }: Recognized,
-    startedAt: number,
-  ): Promise<Node[]> {
+    try {
+      if (!(await isSignedIn())) return this.show('signedOut', [], startedAt);
+    } catch (error) {
+      const message = `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`;
+      return this.show('lists', [{ is: 'signIn', label: 'Sign in' }], startedAt, message);
+    }
+    const { repositories, explanation } = recognizeRepositories(await this.getRemoteAddresses());
     const is = repositories.length > 1 ? 'repository' : 'allActive';
     const roots = repositories.map((repository): Node => ({ is, repository }));
+    return this.show('lists', roots, startedAt, explanation);
+  }
+
+  private async show(state: State, roots: Node[], startedAt: number, message?: string): Promise<Node[]> {
     // A slower, earlier refresh must not replace what a later one has shown.
     if (startedAt !== this.refreshCount) return roots;
-    this.repositories = repositories;
+    this.repositories = roots.flatMap((root) => ('repository' in root ? root.repository : []));
     this.failures.clear();
-    this.view.message = explanation;
+    this.view.message = message;
     await vscode.commands.executeCommand('setContext', 'azureDevOpsWorkbench.state', state);
     return roots;
   }
@@ -118,7 +119,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
         this.view.message = describeFailures(this.repositories, this.failures);
       }
       return error instanceof Failure && error.kind === 'signInRefused'
-        ? [{ is: 'signInWithAnotherAccount' }]
+        ? [{ is: 'signIn', label: 'Sign in with another account' }]
         : [];
     }
   }
