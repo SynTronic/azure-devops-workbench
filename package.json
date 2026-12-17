@@ -61,11 +61,12 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/vscode/extension.ts --bundle --platform=node --target=node20 --format=cjs --external:vscode --outfile=dist/extension.cjs",
+    "build": "node build.ts",
     "lint": "biome check --error-on-warnings",
     "format": "biome check --write",
     "typecheck": "tsc",
     "test": "vitest run --dir src",
+    "test:window": "vitest run --dir full-run --no-file-parallelism --test-timeout 300000",
     "check": "npm run lint && npm run typecheck && npm test",
     "prepare": "git config core.hooksPath .githooks",
     "vscode:prepublish": "npm run build",
@@ -75,8 +76,10 @@
     "@biomejs/biome": "2.6.11",
     "@types/node": "24.19.5",
     "@types/vscode": "1.100.0",
+    "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
+    "playwright-core": "1.66.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

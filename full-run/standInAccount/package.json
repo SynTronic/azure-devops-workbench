@@ -1,0 +1,21 @@
+{
+  "name": "stand-in-account",
+  "displayName": "Stand-in account",
+  "description": "Signs in without Microsoft, for the full runs only",
+  "version": "0.0.0",
+  "publisher": "full-run",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./dist/extension.cjs",
+  "activationEvents": [],
+  "contributes": {
+    "authentication": [
+      {
+        "id": "microsoft",
+        "label": "Stand-in account"
+      }
+    ]
+  }
+}
