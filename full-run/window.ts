@@ -3,9 +3,9 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
-import { build } from 'esbuild';
 import { _electron, type Page } from 'playwright-core';
 import { expect } from 'vitest';
+import { bundle } from '../build';
 import type { FakeAzureDevOps } from '../fake/index';
 import manifest from '../package.json' with { type: 'json' };
 import { openScreen } from './screen';
@@ -18,7 +18,7 @@ const vscodeVersion = manifest.engines.vscode.replace('^', '');
 /** Where a failed run leaves its screenshot. */
 const screenshots = join(root, 'test-results');
 
-interface Given {
+interface WindowSetup {
   azureDevOps: FakeAzureDevOps;
   /** Where the repository open in the window was cloned from. */
   remoteAddress: string;
@@ -26,12 +26,15 @@ interface Given {
 
 /**
  * Opens a VS Code window with the extension, the stand-in account and a repository, hands it to the run and closes
- * it afterwards. Nothing of the developer's own VS Code is used or changed.
+ * it afterwards. The developer's own settings, extensions and windows stay out of it.
  */
 export async function inWindow(
-  { azureDevOps, remoteAddress }: Given,
+  { azureDevOps, remoteAddress }: WindowSetup,
   run: (window: Page) => Promise<void>,
 ): Promise<void> {
+  const name = expect.getState().currentTestName ?? 'full run';
+  const screenshot = join(screenshots, `${name.replaceAll(/\W+/g, '-')}.png`);
+  await rm(screenshot, { force: true });
   const screen = await openScreen();
   const directory = await mkdtemp(join(tmpdir(), 'workbench-'));
   const at = (name: string) => join(directory, name);
@@ -80,8 +83,8 @@ export async function inWindow(
       try {
         await run(window);
       } catch (error) {
-        const name = expect.getState().currentTestName ?? 'full run';
-        await window.screenshot({ path: join(screenshots, `${name.replaceAll(/\W+/g, '-')}.png`) });
+        // A window that has crashed has no picture to give; the run's own error matters more.
+        await window.screenshot({ path: screenshot }).catch(() => {});
         throw error;
       }
     } finally {
@@ -97,16 +100,7 @@ export async function inWindow(
 async function buildExtension(entry: string, manifestPath: string, directory: string): Promise<void> {
   await mkdir(directory, { recursive: true });
   await cp(join(root, manifestPath), join(directory, 'package.json'));
-  await build({
-    entryPoints: [join(root, entry)],
-    bundle: true,
-    platform: 'node',
-    target: 'node20',
-    format: 'cjs',
-    external: ['vscode'],
-    outfile: join(directory, 'dist/extension.cjs'),
-    logLevel: 'warning',
-  });
+  await bundle(join(root, entry), join(directory, 'dist/extension.cjs'));
 }
 
 async function writeSettings(userDirectory: string): Promise<void> {
@@ -121,7 +115,7 @@ async function writeSettings(userDirectory: string): Promise<void> {
   );
 }
 
-/** In a terminal of VS Code these variables would lead the new window to the one the terminal belongs to. */
+/** Leaves out what a surrounding VS Code sets for its own processes: it would change how the new one starts. */
 function environmentOutsideVsCode(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(process.env).filter(

@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "fake", "full-run"]
+  "include": ["src", "fake", "full-run", "build.ts"]
 }

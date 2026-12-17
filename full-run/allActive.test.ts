@@ -23,11 +23,10 @@ test('after signing in, All Active in the sidebar holds the Pull Requests of the
       // VS Code itself asks whether the extension may use the account.
       await window.getByRole('button', { name: 'Allow' }).click();
 
-      const pullRequests = window
-        .getByRole('tree', { name: 'Pull Requests' })
-        .getByRole('treeitem', { level: 2 });
-      await pullRequests.first().waitFor();
-      expect(await pullRequests.allInnerTexts()).toEqual([
+      const items = window.getByRole('tree', { name: 'Pull Requests' }).getByRole('treeitem');
+      await items.nth(1).waitFor();
+      expect(await items.allInnerTexts()).toEqual([
+        'All Active',
         expect.stringMatching(/^Try a new menu\s*Draft · !2 by Jonas Field$/),
         expect.stringMatching(/^Add a search box\s*!1 by Mira Holt$/),
       ]);

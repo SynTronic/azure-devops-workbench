@@ -61,7 +61,7 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/vscode/extension.ts --bundle --platform=node --target=node20 --format=cjs --external:vscode --outfile=dist/extension.cjs",
+    "build": "node build.ts",
     "lint": "biome check --error-on-warnings",
     "format": "biome check --write",
     "typecheck": "tsc",

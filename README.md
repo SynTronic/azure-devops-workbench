@@ -26,8 +26,8 @@ npm run package      # makes azure-devops-workbench.vsix
 code --install-extension azure-devops-workbench.vsix
 ```
 
-The first `npm run test:window` downloads VS Code into `.vscode-test`. A failed run leaves a screenshot in
-`test-results`. On Linux without a screen it needs `Xvfb` installed.
+The first `npm run test:window` downloads VS Code into `.vscode-test`. A run that fails in the window leaves a
+screenshot in `test-results`. On Linux without a screen it needs `Xvfb` installed.
 
 `src/core` holds the behaviour and does not know VS Code exists; `src/vscode` connects it to VS Code. `full-run`
 holds the runs in a real window and their stand-in account; nothing of it is in the published extension. Continuous
