@@ -11,3 +11,11 @@ The five default triage labels, each named after its role. See `docs/agents/tria
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Coding standards
+
+Reviewing a change: `REVIEW.md`.
+
+### VS Code's behaviour
+
+Code that depends on how VS Code, its Git extension or its Microsoft sign-in really behaves: `docs/agents/vscode-behaviour.md`.

@@ -65,7 +65,9 @@
     "lint": "biome check --error-on-warnings",
     "format": "biome check --write",
     "typecheck": "tsc",
-    "test": "vitest run",
+    "test": "vitest run --dir src",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "prepare": "git config core.hooksPath .githooks",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies --out azure-devops-workbench.vsix"
   },

@@ -18,10 +18,9 @@ It works with Azure DevOps Services (`dev.azure.com`). Azure DevOps Server is no
 Node.js 24 is needed.
 
 ```sh
-npm ci
-npm test             # the core against the fake Azure DevOps in fake/
-npm run lint         # npm run format fixes what it can
-npm run typecheck
+npm ci               # also sets the commit hook, which runs the check below
+npm run check        # lint, types, and the core against the fake Azure DevOps in fake/
+npm run format       # fixes what it can of the lint
 npm run package      # makes azure-devops-workbench.vsix
 code --install-extension azure-devops-workbench.vsix
 ```
