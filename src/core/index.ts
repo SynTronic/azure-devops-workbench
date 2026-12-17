@@ -1,6 +1,12 @@
 import type { Repository } from './repositories';
 
-export { type Recognized, type Repository, recognizeRepositories } from './repositories';
+export {
+  describeFailures,
+  idOf,
+  type Recognized,
+  type Repository,
+  recognizeRepositories,
+} from './repositories';
 
 export interface PullRequest {
   id: number;

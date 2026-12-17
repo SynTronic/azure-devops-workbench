@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type FakeAzureDevOps, startFakeAzureDevOps } from '../../fake/index';
-import { type Core, createCore, Failure, recognizeRepositories } from './index';
+import { type Core, createCore, describeFailures, Failure, recognizeRepositories } from './index';
 
 const website = { organization: 'contoso', project: 'Fabrikam', name: 'website' };
 
@@ -36,6 +36,10 @@ describe('a repository is recognized however it was cloned', () => {
     ['HTTPS', 'https://dev.azure.com/contoso/Fabrikam/_git/website'],
     ['HTTPS as the website offers it', 'https://contoso@dev.azure.com/contoso/Fabrikam/_git/website'],
     ['SSH', 'git@ssh.dev.azure.com:v3/contoso/Fabrikam/website'],
+    ['SSH with a slash before the path', 'git@ssh.dev.azure.com:/v3/contoso/Fabrikam/website'],
+    // Microsoft advises an alias in the SSH settings to whoever has a key for each organization.
+    ['SSH through an alias of the host', 'git@devops_contoso:v3/contoso/Fabrikam/website'],
+    ['SSH with all refs', 'git@ssh.dev.azure.com:v3/contoso/Fabrikam/_full/website'],
     ['SSH written as a web address', 'ssh://git@ssh.dev.azure.com/v3/contoso/Fabrikam/website'],
     ['old HTTPS', 'https://contoso.visualstudio.com/Fabrikam/_git/website'],
     [
@@ -120,6 +124,9 @@ describe('when no open repository is from Azure DevOps Services, the reason is t
     'https://dev.azure.com.contoso.example/contoso/Fabrikam/website',
     'https://dev.azure.com/contoso/Fabrikam/website',
     '/srv/git/website.git',
+    'file:///srv/_git/website',
+    'C:/projects/_git/website',
+    'git@code.contoso.example:v3/contoso/Fabrikam/website',
   ])('it is from elsewhere: %s', (address) => {
     expect(recognizeRepositories([[], [address]])).toEqual({
       repositories: [],
@@ -137,6 +144,30 @@ describe('when no open repository is from Azure DevOps Services, the reason is t
       explanation:
         'What is open was cloned from an Azure DevOps Server, which is not supported. Open a repository cloned from Azure DevOps Services (dev.azure.com) to see its Pull Requests.',
     });
+  });
+});
+
+describe('failures of the open repositories are told together', () => {
+  const api = { ...website, name: 'api' };
+  const tools = { ...website, name: 'tools' };
+
+  test('with one repository open, its failure needs no name', () => {
+    expect(describeFailures([website], new Map([[website, 'No answer.']]))).toBe('No answer.');
+  });
+
+  test('with several open, each failure names its repositories, and the same failure is told once', () => {
+    const failures = new Map([
+      [tools, 'No answer.'],
+      [api, 'Not found.'],
+      [website, 'No answer.'],
+    ]);
+    expect(describeFailures([website, api, tools], failures)).toBe(
+      'Fabrikam/website, Fabrikam/tools: No answer. Fabrikam/api: Not found.',
+    );
+  });
+
+  test('without a failure there is nothing to tell', () => {
+    expect(describeFailures([website, api], new Map())).toBeUndefined();
   });
 });
 

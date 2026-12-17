@@ -12,16 +12,39 @@ export interface Recognized {
 
 /** Finds the Azure DevOps repositories among the open ones, each given by the addresses of its git remotes. */
 export function recognizeRepositories(open: readonly (readonly string[])[]): Recognized {
-  // Two clones of one repository have the same Pull Requests. Azure DevOps does not tell letter cases apart.
+  // Two clones of one repository have the same Pull Requests.
   const repositories = new Map<string, Repository>();
   for (const addresses of open) {
     const repository = addresses.map(recognize).find((each) => each !== undefined);
     if (!repository) continue;
-    const key = JSON.stringify(Object.values(repository)).toLowerCase();
-    if (!repositories.has(key)) repositories.set(key, repository);
+    const id = idOf(repository);
+    if (!repositories.has(id)) repositories.set(id, repository);
   }
   if (repositories.size > 0) return { repositories: [...repositories.values()] };
   return { repositories: [], explanation: explain(open) };
+}
+
+/** The same for every way of writing one repository: Azure DevOps does not tell letter cases apart. */
+export function idOf({ organization, project, name }: Repository): string {
+  return `${organization}/${project}/${name}`.toLowerCase();
+}
+
+/** Tells what went wrong with the open repositories, or nothing when all went well. */
+export function describeFailures(
+  open: readonly Repository[],
+  failures: ReadonlyMap<Repository, string>,
+): string | undefined {
+  const failed = open.filter((repository) => failures.has(repository));
+  if (failed.length === 0) return undefined;
+  if (open.length === 1) return failures.get(failed[0] as Repository);
+  return [...new Set(failed.map((repository) => failures.get(repository)))]
+    .map((failure) => {
+      const names = failed
+        .filter((repository) => failures.get(repository) === failure)
+        .map(({ project, name }) => `${project}/${name}`);
+      return `${names.join(', ')}: ${failure}`;
+    })
+    .join(' ');
 }
 
 function explain(open: readonly (readonly string[])[]): string {
@@ -39,7 +62,8 @@ function recognize(address: string): Repository | undefined {
   if (!url) return undefined;
   const { host, user, path } = url;
 
-  const ssh = /^(?:ssh\.dev\.azure|vs-ssh\.visualstudio)\.com$/.test(host) && path.match(sshPath);
+  // A host without a dot is an alias from the person's SSH settings.
+  const ssh = /^(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com|[^.]+)$/.test(host) && path.match(sshPath);
   if (ssh) return decode(ssh[1], ssh[2], ssh[3]);
 
   if (host === 'dev.azure.com') {
@@ -51,9 +75,8 @@ function recognize(address: string): Repository | undefined {
   return undefined;
 }
 
-const sshPath = /^v3\/([^/]+)\/([^/]+)\/([^/]+)\/?$/;
-
-/** `_full` and `_optimized` choose which refs Git is shown; the repository is the same. */
+/** In both paths `_full` and `_optimized` choose which refs Git is shown; the repository is the same. */
+const sshPath = /^v3\/([^/]+)\/([^/]+)\/(?:_(?:full|optimized)\/)?([^/]+)\/?$/i;
 const webPath = /^(?:DefaultCollection\/)?(?:([^/]+)\/)?_(?:git|ssh)\/(?:_(?:full|optimized)\/)?([^/]+)\/?$/i;
 
 function recognizePath(organization: string, path: string): Repository | undefined {
@@ -76,7 +99,7 @@ function decode(organization?: string, project?: string, name?: string): Reposit
   }
 }
 
-/** A server of one's own can have any host; its repositories are known by the path all Azure DevOps addresses share. */
+/** A server of one's own can have any host; its repositories are known by the `_git` or `_ssh` in their path. */
 function isFromServer(address: string): boolean {
   const url = parse(address);
   return (
@@ -87,11 +110,12 @@ function isFromServer(address: string): boolean {
 }
 
 function parse(address: string): { host: string; user: string; path: string } | undefined {
-  // Git also takes SSH addresses in the form `user@host:path`.
-  const [, sshHost, sshHostPath] = address.match(/^([^/:]+):(?!\/\/)(.+)$/) ?? [];
+  // Git also takes SSH addresses in the form `user@host:path`. One letter before the colon is a drive of Windows.
+  const [, sshHost, sshHostPath] = address.match(/^([^/:]{2,}):(?!\/\/)(.+)$/) ?? [];
   const url = sshHost ? `ssh://${sshHost}/${sshHostPath}` : address;
-  // Anything else, such as a folder, is not an address of a host.
   if (!URL.canParse(url)) return undefined;
   const { hostname, username, pathname } = new URL(url);
-  return { host: hostname.toLowerCase(), user: username, path: pathname.slice(1) };
+  // A folder has no host.
+  if (!hostname) return undefined;
+  return { host: hostname.toLowerCase(), user: username, path: pathname.replace(/^\/+/, '') };
 }

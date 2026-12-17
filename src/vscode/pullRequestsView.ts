@@ -1,5 +1,14 @@
 import * as vscode from 'vscode';
-import { type Core, Failure, type PullRequest, type Repository, recognizeRepositories } from '../core/index';
+import {
+  type Core,
+  describeFailures,
+  Failure,
+  idOf,
+  type PullRequest,
+  type Recognized,
+  type Repository,
+  recognizeRepositories,
+} from '../core/index';
 import { isSignedIn } from './authentication';
 
 type Node =
@@ -15,8 +24,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   private readonly changed = new vscode.EventEmitter<undefined>();
   private readonly view: vscode.TreeView<Node>;
   private refreshCount = 0;
-  /** Why the lists of some repositories could not be read, by the repository's id. */
-  private readonly failures = new Map<string, string>();
+  private repositories: Repository[] = [];
+  private readonly failures = new Map<Repository, string>();
 
   readonly onDidChangeTreeData = this.changed.event;
 
@@ -77,23 +86,22 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getRoots(): Promise<Node[]> {
     const startedAt = this.refreshCount;
-    if (!(await isSignedIn())) return this.show('signedOut', [], undefined, startedAt);
-    const { repositories, explanation } = recognizeRepositories(await this.getRemoteAddresses());
-    const is = repositories.length > 1 ? 'repository' : 'allActive';
-    const roots = repositories.map((repository): Node => ({ is, repository }));
-    return this.show('signedIn', roots, explanation, startedAt);
+    if (!(await isSignedIn())) return this.show('signedOut', { repositories: [] }, startedAt);
+    return this.show('signedIn', recognizeRepositories(await this.getRemoteAddresses()), startedAt);
   }
 
   private async show(
     state: State,
-    roots: Node[],
-    message: string | undefined,
+    { repositories, explanation }: Recognized,
     startedAt: number,
   ): Promise<Node[]> {
+    const is = repositories.length > 1 ? 'repository' : 'allActive';
+    const roots = repositories.map((repository): Node => ({ is, repository }));
     // A slower, earlier refresh must not replace what a later one has shown.
     if (startedAt !== this.refreshCount) return roots;
+    this.repositories = repositories;
     this.failures.clear();
-    this.view.message = message;
+    this.view.message = explanation;
     await vscode.commands.executeCommand('setContext', 'azureDevOpsWorkbench.state', state);
     return roots;
   }
@@ -102,27 +110,18 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     const startedAt = this.refreshCount;
     try {
       const pullRequests = await this.core.allActive(repository);
-      if (startedAt === this.refreshCount) this.tellFailure(repository, undefined);
       return pullRequests.map((pullRequest) => ({ is: 'pullRequest', repository, pullRequest }));
     } catch (error) {
       // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
-      if (startedAt === this.refreshCount) this.tellFailure(repository, (error as Error).message);
+      if (startedAt === this.refreshCount) {
+        this.failures.set(repository, (error as Error).message);
+        this.view.message = describeFailures(this.repositories, this.failures);
+      }
       return error instanceof Failure && error.kind === 'signInRefused'
         ? [{ is: 'signInWithAnotherAccount' }]
         : [];
     }
   }
-
-  private tellFailure(repository: Repository, failure: string | undefined): void {
-    if (failure === undefined) this.failures.delete(idOf(repository));
-    else this.failures.set(idOf(repository), failure);
-    // An organization refuses all its repositories in the same words.
-    this.view.message = [...new Set(this.failures.values())].join(' ');
-  }
-}
-
-function idOf({ organization, project, name }: Repository): string {
-  return `${organization}/${project}/${name}`;
 }
 
 function pullRequestItem(
