@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { _electron, type Page } from 'playwright-core';
 import { expect } from 'vitest';
-import { bundle } from '../build';
+import { bundle } from '../bundle';
 import type { FakeAzureDevOps } from '../fake/index';
 import manifest from '../package.json' with { type: 'json' };
 import { openScreen } from './screen';
@@ -48,8 +48,11 @@ export async function inWindow(
       ),
       writeSettings(at('user')),
     ]);
-    execFileSync('git', ['init', '--quiet', at('website')]);
-    execFileSync('git', ['-C', at('website'), 'remote', 'add', 'origin', remoteAddress]);
+    const environment = { ...ownEnvironment(), ...screen.environment };
+    execFileSync('git', ['init', '--quiet', at('website')], { env: environment });
+    execFileSync('git', ['-C', at('website'), 'remote', 'add', 'origin', remoteAddress], {
+      env: environment,
+    });
 
     const vscode = await _electron.launch({
       executablePath: await downloadAndUnzipVSCode({
@@ -72,8 +75,7 @@ export async function inWindow(
         '--no-sandbox',
       ],
       env: {
-        ...environmentOutsideVsCode(),
-        ...screen.environment,
+        ...environment,
         FAKE_AZURE_DEVOPS_ADDRESS: azureDevOps.address,
         STAND_IN_ACCOUNT_TOKEN: azureDevOps.issueToken(),
       },
@@ -115,12 +117,15 @@ async function writeSettings(userDirectory: string): Promise<void> {
   );
 }
 
-/** Leaves out what a surrounding VS Code sets for its own processes: it would change how the new one starts. */
-function environmentOutsideVsCode(): Record<string, string> {
+/**
+ * Leaves out what a surrounding VS Code or Git sets for its own processes. The first would change how the new window
+ * starts; the second, such as GIT_DIR during a rebase, would lead the run to the developer's own repository.
+ */
+function ownEnvironment(): Record<string, string> {
   return Object.fromEntries(
     Object.entries(process.env).filter(
       (entry): entry is [string, string] =>
-        entry[1] !== undefined && !/^(VSCODE_|ELECTRON_RUN_AS_NODE$)/.test(entry[0]),
+        entry[1] !== undefined && !/^(VSCODE_|GIT_|ELECTRON_RUN_AS_NODE$)/.test(entry[0]),
     ),
   );
 }

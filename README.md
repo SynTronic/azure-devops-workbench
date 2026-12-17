@@ -15,7 +15,7 @@ It works with Azure DevOps Services (`dev.azure.com`). Azure DevOps Server is no
 
 ## Development
 
-Node.js 24 is needed.
+Node.js 24.5 or newer is needed.
 
 ```sh
 npm ci               # also sets the commit hook, which runs the check below
