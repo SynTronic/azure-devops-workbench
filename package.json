@@ -67,6 +67,8 @@
     "typecheck": "tsc",
     "test": "vitest run --dir src",
     "test:window": "vitest run --dir full-run --no-file-parallelism --test-timeout 300000",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "prepare": "git config core.hooksPath .githooks",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies --out azure-devops-workbench.vsix"
   },
