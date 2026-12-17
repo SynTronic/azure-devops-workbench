@@ -20,13 +20,18 @@ Node.js 24 is needed.
 ```sh
 npm ci
 npm test             # the core against the fake Azure DevOps in fake/
+npm run test:window  # the extension in a real VS Code window, against the same fake
 npm run lint         # npm run format fixes what it can
 npm run typecheck
 npm run package      # makes azure-devops-workbench.vsix
 code --install-extension azure-devops-workbench.vsix
 ```
 
-`src/core` holds the behaviour and does not know VS Code exists; `src/vscode` connects it to VS Code. Continuous
+The first `npm run test:window` downloads VS Code into `.vscode-test`. A failed run leaves a screenshot in
+`test-results`. On Linux without a screen it needs `Xvfb` installed.
+
+`src/core` holds the behaviour and does not know VS Code exists; `src/vscode` connects it to VS Code. `full-run`
+holds the runs in a real window and their stand-in account; nothing of it is in the published extension. Continuous
 integration attaches an installable file to every run.
 
 ## Documents

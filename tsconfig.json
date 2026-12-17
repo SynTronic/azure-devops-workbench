@@ -5,11 +5,12 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "types": ["node", "vscode"],
+    "resolveJsonModule": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "fake"]
+  "include": ["src", "fake", "full-run"]
 }
