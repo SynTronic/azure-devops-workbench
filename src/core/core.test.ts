@@ -3,9 +3,10 @@ import { type FakeAzureDevOps, startFakeAzureDevOps } from '../../fake/index';
 import {
   type Core,
   createCore,
+  describeEmptiness,
   describeFailures,
   Failure,
-  isWorthReloading,
+  Freshness,
   recognizeRepositories,
 } from './index';
 
@@ -218,6 +219,16 @@ describe('whether the person is signed in', () => {
     expect(await coreWith(async () => undefined).isSignedIn()).toBe(false);
   });
 
+  // VS Code renews the sign-in over the network, and without one it gives no token and no reason.
+  test('without a connection it cannot be told, and the lost connection is explained instead', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    const failure = await failureOf(coreWith(async () => undefined).isSignedIn());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(/^Azure DevOps could not be reached/);
+  });
+
   test('a sign-in that has ended since is a failure that asks to sign in again', async () => {
     const failure = await failureOf(coreWith(async () => undefined).allActive(website));
 
@@ -302,12 +313,51 @@ describe('a lost connection is explained and can be retried', () => {
   });
 });
 
-test.each([
-  ['a moment ago, so switching windows back and forth asks nothing', '12:00:09', false],
-  ['a while ago', '12:00:10', true],
-])('on return to the window the lists are reloaded only when loaded a while ago: %s', (_, now, expected) => {
-  const at = (time: string) => Date.parse(`2026-12-18T${time}Z`);
-  expect(isWorthReloading(at('12:00:00'), at(now))).toBe(expected);
+describe('on return to the window the lists are reloaded without a burst of requests', () => {
+  let now = 0;
+  let freshness: Freshness;
+
+  beforeEach(() => {
+    now = 0;
+    freshness = new Freshness(() => now);
+  });
+
+  test('only when they were loaded a while ago', async () => {
+    await freshness.whileLoading(async () => {});
+
+    now += 9_999;
+    expect(freshness.isWorthReloading).toBe(false);
+    now += 1;
+    expect(freshness.isWorthReloading).toBe(true);
+  });
+
+  test('not while any of them is still loading, however long that takes', async () => {
+    let fail = (_: Error) => {};
+    const loading = freshness.whileLoading(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    await freshness.whileLoading(async () => {});
+
+    now += 25_000;
+    expect(freshness.isWorthReloading).toBe(false);
+
+    fail(new Error('No answer.'));
+    await expect(loading).rejects.toThrow('No answer.');
+    expect(freshness.isWorthReloading).toBe(false);
+    now += 10_000;
+    expect(freshness.isWorthReloading).toBe(true);
+  });
+});
+
+test('an empty list says that it is empty', async () => {
+  const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+  expect(describeEmptiness(await core.allActive(website))).toBe('No active Pull Requests');
+
+  repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+  expect(describeEmptiness(await core.allActive(website))).toBeUndefined();
 });
 
 async function failureOf(query: Promise<unknown>): Promise<Failure> {

@@ -1,11 +1,13 @@
 import * as vscode from 'vscode';
 import {
   type Core,
+  describeEmptiness,
   describeFailures,
   type Failure,
+  Freshness,
   idOf,
-  isWorthReloading,
   type PullRequest,
+  type Remedy,
   type Repository,
   recognizeRepositories,
 } from '../core/index';
@@ -14,10 +16,8 @@ type Node =
   | { is: 'repository'; repository: Repository }
   | { is: 'allActive'; repository: Repository }
   | { is: 'pullRequest'; repository: Repository; pullRequest: PullRequest }
-  | { is: 'empty' }
+  | { is: 'empty'; label: string }
   | { is: 'remedy'; remedy: Remedy };
-
-type Remedy = NonNullable<Failure['remedy']>;
 
 /** What the person can press after a failure. */
 const remedies: Record<Remedy, { label: string; icon: string; command: string }> = {
@@ -32,7 +32,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   private readonly changed = new vscode.EventEmitter<undefined>();
   private readonly view: vscode.TreeView<Node>;
   private refreshCount = 0;
-  private loadedAt = 0;
+  private readonly freshness = new Freshness();
   private repositories: Repository[] = [];
   private readonly failures = new Map<Repository, string>();
 
@@ -52,7 +52,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   /** To be called when the person returns to the window. */
   refreshOnReturn(): void {
-    if (isWorthReloading(this.loadedAt, Date.now())) this.refresh();
+    if (this.freshness.isWorthReloading) this.refresh();
   }
 
   dispose(): void {
@@ -61,12 +61,12 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   async getChildren(node?: Node): Promise<Node[]> {
-    if (!node) return this.getRoots();
+    if (!node) return this.freshness.whileLoading(() => this.getRoots());
     switch (node.is) {
       case 'repository':
         return [{ is: 'allActive', repository: node.repository }];
       case 'allActive':
-        return this.getAllActive(node.repository);
+        return this.freshness.whileLoading(() => this.getAllActive(node.repository));
       default:
         return [];
     }
@@ -90,7 +90,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       case 'pullRequest':
         return pullRequestItem(node.repository, node.pullRequest);
       case 'empty':
-        return new vscode.TreeItem('No active Pull Requests');
+        return new vscode.TreeItem(node.label);
       case 'remedy': {
         const { label, icon, command } = remedies[node.remedy];
         const item = new vscode.TreeItem(label);
@@ -103,7 +103,6 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getRoots(): Promise<Node[]> {
     const startedAt = this.refreshCount;
-    this.loadedAt = Date.now();
     try {
       if (!(await this.core.isSignedIn())) return this.show('signedOut', [], startedAt);
     } catch (error) {
@@ -130,7 +129,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     const startedAt = this.refreshCount;
     try {
       const pullRequests = await this.core.allActive(repository);
-      if (pullRequests.length === 0) return [{ is: 'empty' }];
+      const emptiness = describeEmptiness(pullRequests);
+      if (emptiness) return [{ is: 'empty', label: emptiness }];
       return pullRequests.map((pullRequest) => ({ is: 'pullRequest', repository, pullRequest }));
     } catch (error) {
       const failure = error as Failure;

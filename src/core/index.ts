@@ -1,5 +1,6 @@
 import type { Repository } from './repositories';
 
+export { Freshness } from './freshness';
 export {
   describeFailures,
   idOf,
@@ -30,20 +31,19 @@ export interface CoreOptions {
   timeout?: number;
 }
 
-/**
- * Whether lists are worth reloading when the person returns to the window, given when they were last loaded. Switching
- * windows back and forth must not send a burst of requests.
- */
-export function isWorthReloading(loadedAt: number, now: number): boolean {
-  return now - loadedAt >= 10_000;
+/** Tells that All Active is empty, or nothing when it is not. */
+export function describeEmptiness(allActive: readonly PullRequest[]): string | undefined {
+  return allActive.length === 0 ? 'No active Pull Requests' : undefined;
 }
+
+/** What the person can do about a failure from here. */
+export type Remedy = 'signIn' | 'retry';
 
 /** Why a query or an action did not succeed. Its message is written for the person using the extension. */
 export class Failure extends Error {
   constructor(
     message: string,
-    /** What the person can do about it from here, if anything. */
-    readonly remedy?: 'signIn' | 'retry',
+    readonly remedy?: Remedy,
   ) {
     super(message);
   }
@@ -51,12 +51,35 @@ export class Failure extends Error {
 
 export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOptions): Core {
   async function accessToken(): Promise<string | undefined> {
+    let token: string | undefined;
     try {
-      return await getAccessToken();
+      token = await getAccessToken();
     } catch (error) {
       throw new Failure(
         `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`,
         'signIn',
+      );
+    }
+    // Without a connection VS Code cannot renew a sign-in and gives no token either, as if the person were signed out.
+    // Any answer from Azure DevOps rules that out.
+    if (token === undefined) await reach('', { method: 'HEAD', redirect: 'manual' });
+    return token;
+  }
+
+  async function reach(path: string, request: RequestInit): Promise<{ response: Response; body: unknown }> {
+    try {
+      const response = await fetch(`${address}/${path}`, {
+        ...request,
+        signal: AbortSignal.timeout(timeout),
+      });
+      return { response, body: isJson(response) ? await response.json() : undefined };
+    } catch (error) {
+      const { message, cause } = error as Error;
+      // `fetch` says only that it failed; what stopped it, such as a certificate, is in the cause.
+      const reason = (cause instanceof Error && cause.message) || message;
+      throw new Failure(
+        `Azure DevOps could not be reached, or its answer did not arrive. Check your connection and try again. The reason: ${reason}`,
+        'retry',
       );
     }
   }
@@ -67,24 +90,10 @@ export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOp
     if (token === undefined) {
       throw new Failure('You are no longer signed in to Azure DevOps. Sign in again.', 'signIn');
     }
-    let response: Response;
-    let body: unknown;
-    try {
-      response = await fetch(`${address}/${encodeURIComponent(organization)}/${path}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeout),
-      });
-      body = isJson(response) ? await response.json() : undefined;
-    } catch (error) {
-      const { message, cause } = error as Error;
-      // `fetch` says only that it failed; what stopped it, such as a certificate, is in the cause.
-      const reason = (cause instanceof Error && cause.message) || message;
-      throw new Failure(
-        `Azure DevOps could not be reached, or its answer did not arrive. Check your connection and try again. The reason: ${reason}`,
-        'retry',
-      );
-    }
-    refuseUnlessData(response, body, organization);
+    const { response, body } = await reach(`${encodeURIComponent(organization)}/${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    throwUnlessData(response, body, organization);
     return body as T;
   }
 
@@ -120,7 +129,7 @@ function isJson(response: Response): boolean {
 }
 
 /** Throws a {@link Failure} when the answer is anything but the data that was asked for. */
-function refuseUnlessData(response: Response, body: unknown, organization: string): void {
+function throwUnlessData(response: Response, body: unknown, organization: string): void {
   // Azure DevOps may also answer a sign-in it does not accept with its sign-in page, under a successful status.
   if (response.status === 401 || (response.ok && body === undefined)) {
     const refusal = `Azure DevOps did not accept your sign-in for the organization “${organization}”. It may have expired: sign in again. If that does not help, your account may have no access to the organization, or the organization may not allow signing in from VS Code. Ask its administrator.`;

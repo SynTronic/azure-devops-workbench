@@ -44,7 +44,7 @@
       {
         "view": "azureDevOpsWorkbench.pullRequests",
         "when": "azureDevOpsWorkbench.state == signedOut",
-        "contents": "You are not signed in to Azure DevOps.\n[Sign in](command:azureDevOpsWorkbench.signIn)"
+        "contents": "You are not signed in to Azure DevOps, or your sign-in has expired.\n[Sign in](command:azureDevOpsWorkbench.signIn)"
       }
     ],
     "commands": [
