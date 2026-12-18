@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type FakeAzureDevOps, startFakeAzureDevOps } from '../../fake/index';
-import { type Core, createCore, describeFailures, Failure, recognizeRepositories } from './index';
+import {
+  type Core,
+  createCore,
+  describeEmptiness,
+  describeFailures,
+  Failure,
+  Freshness,
+  LastLoaded,
+  recognizeRepositories,
+} from './index';
 
 const website = { organization: 'contoso', project: 'Fabrikam', name: 'website' };
 
@@ -171,7 +180,7 @@ describe('failures of the open repositories are told together', () => {
   });
 });
 
-describe('when Azure DevOps turns the sign-in away', () => {
+describe('when Azure DevOps turns the sign-in away, the person is asked to sign in again', () => {
   beforeEach(() => {
     azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
   });
@@ -184,9 +193,9 @@ describe('when Azure DevOps turns the sign-in away', () => {
 
     const failure = await failureOf(core.allActive(website));
 
-    expect(failure.kind).toBe('signInRefused');
+    expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
-      "Azure DevOps did not accept your sign-in for the organization “contoso”. Your account may have no access to it, or the organization may not allow signing in from VS Code. Ask its administrator. Azure DevOps answered: TF400813: The user 'mira@contoso.example' is not authorized to access this resource.",
+      "Azure DevOps did not accept your sign-in for the organization “contoso”. It may have expired: sign in again. If that does not help, your account may have no access to the organization, or the organization may not allow signing in from VS Code. Ask its administrator. Azure DevOps answered: TF400813: The user 'mira@contoso.example' is not authorized to access this resource.",
     );
   });
 
@@ -195,22 +204,228 @@ describe('when Azure DevOps turns the sign-in away', () => {
 
     const failure = await failureOf(core.allActive(website));
 
-    expect(failure.kind).toBe('signInRefused');
+    expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
-      'Azure DevOps did not accept your sign-in for the organization “contoso”. Your account may have no access to it, or the organization may not allow signing in from VS Code. Ask its administrator.',
+      'Azure DevOps did not accept your sign-in for the organization “contoso”. It may have expired: sign in again. If that does not help, your account may have no access to the organization, or the organization may not allow signing in from VS Code. Ask its administrator.',
     );
   });
 });
 
-test('any other refusal is told in the words of Azure DevOps', async () => {
+describe('whether the person is signed in', () => {
+  const coreWith = (getAccessToken: () => Promise<string | undefined>) =>
+    createCore({ address: azureDevOps.address, getAccessToken });
+
+  test('is told by whether there is an access token', async () => {
+    expect(await core.isSignedIn()).toBe(true);
+    expect(await coreWith(async () => undefined).isSignedIn()).toBe(false);
+  });
+
+  // VS Code renews the sign-in over the network, and without one it gives no token and no reason.
+  test('without a connection it cannot be told, and the lost connection is explained instead', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    const failure = await failureOf(coreWith(async () => undefined).isSignedIn());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(/^Azure DevOps could not be reached/);
+  });
+
+  test('a sign-in that VS Code never tells about is given up on, and can be retried', async () => {
+    const silent = createCore({
+      address: azureDevOps.address,
+      getAccessToken: () => new Promise(() => {}),
+      timeout: 50,
+    });
+
+    const failure = await failureOf(silent.isSignedIn());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe('VS Code did not tell in time whether you are signed in. Try again.');
+  });
+
+  test('a sign-in that has ended since is a failure that asks to sign in again', async () => {
+    const failure = await failureOf(coreWith(async () => undefined).allActive(website));
+
+    expect(failure.remedy).toBe('signIn');
+    expect(failure.message).toBe('You are no longer signed in to Azure DevOps. Sign in again.');
+  });
+
+  test('a sign-in that cannot be read is the same failure for every query', async () => {
+    const unreadable = coreWith(async () => {
+      throw new Error('The keychain is locked.');
+    });
+
+    for (const query of [unreadable.isSignedIn(), unreadable.allActive(website)]) {
+      const failure = await failureOf(query);
+      expect(failure.remedy).toBe('signIn');
+      expect(failure.message).toBe(
+        'VS Code could not tell whether you are signed in. It answered: The keychain is locked.',
+      );
+    }
+  });
+});
+
+test('any other refusal is told in the words of Azure DevOps, and can be retried', async () => {
   const failure = await failureOf(
     core.allActive({ organization: 'contoso', project: 'Fabrikam', name: 'missing' }),
   );
 
-  expect(failure.kind).toBe('other');
+  expect(failure.remedy).toBe('retry');
   expect(failure.message).toBe(
     'Azure DevOps answered: TF401019: The Git repository with name or identifier missing does not exist or you do not have permissions for the operation you are attempting.',
   );
+});
+
+test('a refusal for lack of permission says that it was refused, and offers nothing that would not help', async () => {
+  azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+  azureDevOps.denyPermission("TF401027: You need the Git 'GenericRead' permission to perform this action.");
+
+  const failure = await failureOf(core.allActive(website));
+
+  expect(failure.remedy).toBeUndefined();
+  expect(failure.message).toBe(
+    "Azure DevOps refused this: your account does not have the permission for it. Azure DevOps answered: TF401027: You need the Git 'GenericRead' permission to perform this action.",
+  );
+});
+
+describe('a lost connection is explained and can be retried', () => {
+  beforeEach(() => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+  });
+
+  test.each(['before an answer', 'within an answer'] as const)('lost %s', async (when) => {
+    azureDevOps.loseConnection(when);
+
+    const failure = await failureOf(core.allActive(website));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(
+      /^Azure DevOps could not be reached, or its answer did not arrive\. Check your connection and try again\. The reason: .+$/,
+    );
+
+    azureDevOps.restoreConnection();
+    expect(await core.allActive(website)).toMatchObject([{ title: 'Add a search box' }]);
+  });
+
+  test('no answer comes', async () => {
+    azureDevOps.loseConnection('silently');
+    const impatient = createCore({
+      address: azureDevOps.address,
+      getAccessToken: async () => azureDevOps.issueToken(),
+      timeout: 50,
+    });
+
+    const failure = await failureOf(impatient.allActive(website));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(/^Azure DevOps could not be reached, .* The reason: .*timeout/);
+  });
+});
+
+describe('when a list cannot be reloaded', () => {
+  const before = [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }];
+  let lastLoaded: LastLoaded;
+  const load = (how: 'asked for' | 'on its own') =>
+    lastLoaded.load(website, () => core.allActive(website), { onItsOwn: how === 'on its own' });
+
+  beforeEach(async () => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+    lastLoaded = new LastLoaded();
+    expect(await load('asked for')).toEqual({ pullRequests: before });
+  });
+
+  test('a reload nobody asked for keeps it through a lost connection, and says that it may be out of date', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    for (const _ of ['first return', 'second return']) {
+      const { pullRequests, failure } = await load('on its own');
+      expect(pullRequests).toEqual(before);
+      expect(failure?.remedy).toBe('retry');
+      expect(failure?.message).toMatch(
+        /^The Pull Requests below were loaded earlier and may be out of date\. Azure DevOps could not be reached, /,
+      );
+    }
+
+    azureDevOps.restoreConnection();
+    expect(await load('on its own')).toEqual({ pullRequests: before });
+  });
+
+  test('a reload that was asked for does not keep it, and it does not come back later', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    for (const how of ['asked for', 'on its own'] as const) {
+      const { pullRequests, failure } = await load(how);
+      expect(pullRequests).toBeUndefined();
+      expect(failure?.message).not.toContain('out of date');
+    }
+  });
+
+  test('a refused sign-in does not keep it', async () => {
+    azureDevOps.refuseSignIn({ with: 'sign-in page' });
+
+    const { pullRequests, failure } = await load('on its own');
+
+    expect(pullRequests).toBeUndefined();
+    expect(failure?.remedy).toBe('signIn');
+  });
+
+  test('once forgotten it is not kept', async () => {
+    azureDevOps.loseConnection('before an answer');
+    lastLoaded.forget();
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+});
+
+describe('on return to the window the lists are reloaded without a burst of requests', () => {
+  let now = 0;
+  let freshness: Freshness;
+
+  beforeEach(() => {
+    now = 0;
+    freshness = new Freshness(() => now);
+  });
+
+  test('only when they were loaded a while ago', async () => {
+    await freshness.whileLoading(async () => {});
+
+    now += 9_999;
+    expect(freshness.isWorthReloading).toBe(false);
+    now += 1;
+    expect(freshness.isWorthReloading).toBe(true);
+  });
+
+  test('not while any of them is still loading, however long that takes', async () => {
+    let fail = (_: Error) => {};
+    const loading = freshness.whileLoading(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    await freshness.whileLoading(async () => {});
+
+    now += 25_000;
+    expect(freshness.isWorthReloading).toBe(false);
+
+    fail(new Error('No answer.'));
+    await expect(loading).rejects.toThrow('No answer.');
+    expect(freshness.isWorthReloading).toBe(false);
+    now += 10_000;
+    expect(freshness.isWorthReloading).toBe(true);
+  });
+});
+
+test('an empty list says that it is empty', async () => {
+  const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+  expect(describeEmptiness(await core.allActive(website))).toBe('No active Pull Requests');
+
+  repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+  expect(describeEmptiness(await core.allActive(website))).toBeUndefined();
 });
 
 async function failureOf(query: Promise<unknown>): Promise<Failure> {
