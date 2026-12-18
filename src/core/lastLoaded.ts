@@ -13,39 +13,53 @@ interface Loaded {
  * must not take a list away because the connection is not back yet.
  */
 export class LastLoaded {
-  private lists = new Map<string, PullRequest[]>();
+  private readonly lists = new Map<string, { pullRequests: PullRequest[]; reload: number }>();
+  private latestReload = 0;
+  /** What reloads before this one load is not kept. */
+  private keptSince = 0;
 
-  /** A reload the person asked for, such as after signing in, keeps no list, not even one that is not loaded then. */
-  beginReload({ onItsOwn }: { onItsOwn: boolean }): void {
+  /**
+   * Gives the number of the reload, which its lists are to be loaded with. One the person asked for, such as after signing
+   * in, keeps no list from before, not even one that is not loaded then.
+   */
+  beginReload({ onItsOwn }: { onItsOwn: boolean }): number {
+    this.latestReload += 1;
     if (!onItsOwn) this.forget();
+    return this.latestReload;
   }
 
   async load(
+    reload: number,
     repository: Repository,
     list: PullRequestList,
     query: () => Promise<PullRequest[]>,
   ): Promise<Loaded> {
-    // An answer that comes after the lists were forgotten is forgotten with them.
-    const { lists } = this;
     const id = `${idOf(repository)}/${list}`;
+    // Reloads may overlap, and a slow answer to an earlier one must not replace what a later one loaded.
+    const isOutdated = () => reload < Math.max(this.keptSince, this.lists.get(id)?.reload ?? 0);
     try {
       const pullRequests = await query();
-      lists.set(id, pullRequests);
+      if (!isOutdated()) this.lists.set(id, { pullRequests, reload });
       return { pullRequests };
     } catch (error) {
       const failure = error as Failure;
-      const pullRequests = lists.get(id);
-      if (failure.remedy === 'retry' && pullRequests) {
+      if (isOutdated()) return { failure };
+      const earlier = this.lists.get(id);
+      if (failure.remedy === 'retry' && earlier) {
         const warning = 'The Pull Requests below were loaded earlier and may be out of date.';
-        return { pullRequests, failure: new Failure(`${warning} ${failure.message}`, failure.remedy) };
+        return {
+          pullRequests: earlier.pullRequests,
+          failure: new Failure(`${warning} ${failure.message}`, failure.remedy),
+        };
       }
-      lists.delete(id);
+      this.lists.delete(id);
       return { failure };
     }
   }
 
   /** To be called when what the lists held must not be shown again. */
   forget(): void {
-    this.lists = new Map();
+    this.lists.clear();
+    this.keptSince = this.latestReload;
   }
 }

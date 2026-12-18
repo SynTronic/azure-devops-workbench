@@ -56,6 +56,7 @@ export async function startFakeAzureDevOps() {
   /** The person each token belongs to. */
   const tokens = new Map<string, string>();
   const identities = new Map<string, Identity>();
+  const hidden = new Set<string>();
   const pullRequests = new Map<string, PullRequestResponse[]>();
   let lastPullRequestId = 0;
   let refusal: SignInRefusal | undefined;
@@ -130,7 +131,7 @@ export async function startFakeAzureDevOps() {
       const expandsUp = url.searchParams.get('queryMembership') === 'expandedUp';
       const value = (url.searchParams.get('identityIds') ?? '').split(',').map((id) => {
         const identity = [...identities.values()].find((each) => each.id === id);
-        if (!identity) return null;
+        if (!identity || hidden.has(identity.displayName)) return null;
         const groups = expandsUp ? groupsOf(identity.displayName) : [];
         return { id, descriptor: identity.descriptor, memberOf: groups.map(({ descriptor }) => descriptor) };
       });
@@ -201,9 +202,9 @@ export async function startFakeAzureDevOps() {
       identities.set(name, { id, displayName: name, descriptor, members });
     },
 
-    /** It stays a Reviewer where it was one. */
-    deleteGroup(name: string): void {
-      identities.delete(name);
+    /** From now on the identity service does not know this person or group, as if it was deleted. */
+    hideIdentity(name: string): void {
+      hidden.add(name);
     },
 
     addRepository(organization: string, project: string, name: string) {

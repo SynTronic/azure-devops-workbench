@@ -133,9 +133,25 @@ describe('Waiting For My Review', () => {
       createdBy: 'Ada Brook',
       reviewers: { 'Website Team': 0 },
     });
-    azureDevOps.deleteGroup('Former Team');
+    azureDevOps.hideIdentity('Former Team');
 
     expect(await waiting()).toEqual(['For my group']);
+  });
+
+  test('when Azure DevOps does not tell the groups of the person, it fails rather than miss some', async () => {
+    repository.addPullRequest({
+      title: 'For my group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Website Team': 0 },
+    });
+    azureDevOps.hideIdentity('Mira Holt');
+
+    const failure = await failureOf(waiting());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe(
+      'Azure DevOps did not tell which groups you belong to, so it is not known which Pull Requests are waiting for your review.',
+    );
   });
 
   test('when groups cannot be asked about, it fails rather than miss some, and the other lists do not', async () => {
@@ -209,6 +225,43 @@ test('Created By Me lists the active Pull Requests of the signed-in person, draf
   ]);
 });
 
+describe('the lists of a repository', () => {
+  test('asked for together, they are loaded once', async () => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+    const token = azureDevOps.issueToken('Mira Holt');
+    let requests = 0;
+    const lists = createCore({
+      ...azureDevOps.addresses,
+      getAccessToken: async () => {
+        requests += 1;
+        return token;
+      },
+    }).listsOf(website);
+
+    await Promise.all([
+      lists.localPullRequestBranches(['main']),
+      lists.waitingForMyReview(),
+      lists.createdByMe(),
+      lists.allActive(),
+    ]);
+
+    // One for the Pull Requests, one for who is signed in.
+    expect(requests).toBe(2);
+  });
+
+  test('one asked for later, such as one that was collapsed, holds what is there by then', async () => {
+    const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+    const lists = core.listsOf(website);
+    expect(await lists.createdByMe()).toEqual([]);
+
+    repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+
+    expect(await lists.allActive()).toMatchObject([{ title: 'Add a search box' }]);
+  });
+});
+
 describe('a list longer than one answer', () => {
   let repository: FakeRepository;
 
@@ -226,7 +279,7 @@ describe('a list longer than one answer', () => {
   });
 
   describe('while others work on the repository', () => {
-    /** The numbers All Active holds when something happens after its first answer. */
+    /** The numbers All Active holds when something happens before each of its answers but the first. */
     const idsWhen = async (happens: () => void) => {
       const token = azureDevOps.issueToken('Mira Holt');
       let requests = 0;
@@ -234,7 +287,7 @@ describe('a list longer than one answer', () => {
         ...azureDevOps.addresses,
         getAccessToken: async () => {
           requests += 1;
-          if (requests === 2) happens();
+          if (requests > 1) happens();
           return token;
         },
       });
@@ -260,6 +313,35 @@ describe('a list longer than one answer', () => {
         expect.arrayContaining(Array.from({ length: 250 - count }, (_, index) => index + 1)),
       );
       expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    describe('all the time', () => {
+      const completeNewest = (count: number) => {
+        for (const id of newestFirst.splice(0, count)) repository.completePullRequest(id);
+      };
+      let newestFirst: number[];
+
+      beforeEach(() => {
+        for (let count = 0; count < 200; count += 1) {
+          repository.addPullRequest({ title: 'Update a package', createdBy: 'Jonas Field' });
+        }
+        newestFirst = Array.from({ length: 450 }, (_, index) => 450 - index);
+      });
+
+      test('misses none that is still active when a few are completed before each answer', async () => {
+        const ids = await idsWhen(() => completeNewest(8));
+
+        expect(ids).toEqual(expect.arrayContaining(newestFirst));
+      });
+
+      test('gives up and can be retried when too many are', async () => {
+        const failure = await failureOf(idsWhen(() => completeNewest(20)));
+
+        expect(failure.remedy).toBe('retry');
+        expect(failure.message).toBe(
+          'The active Pull Requests changed too quickly to list them all. Try again in a moment.',
+        );
+      });
     });
   });
 });
@@ -579,9 +661,11 @@ describe('when a list cannot be reloaded', () => {
   const before = [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }];
   let lastLoaded: LastLoaded;
   const load = (how: 'asked for' | 'on its own', list: 'allActive' | 'createdByMe' = 'allActive') => {
-    lastLoaded.beginReload({ onItsOwn: how === 'on its own' });
-    return lastLoaded.load(website, list, () => core.listsOf(website)[list]());
+    const reload = lastLoaded.beginReload({ onItsOwn: how === 'on its own' });
+    return lastLoaded.load(reload, website, list, () => core.listsOf(website)[list]());
   };
+
+  const other = [{ ...before[0], title: 'Earlier title' }] as typeof before;
 
   beforeEach(async () => {
     azureDevOps
@@ -633,22 +717,31 @@ describe('when a list cannot be reloaded', () => {
     expect((await load('on its own')).pullRequests).toBeUndefined();
   });
 
-  test('an answer to a load from before a reload that was asked for is not kept', async () => {
-    let answer = (_: typeof before) => {};
-    const late = lastLoaded.load(
-      website,
-      'allActive',
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
+  // A list of the tree that is about to be replaced can still be expanded, and an answer can be slow.
+  test('what a list from before a reload that was asked for loads is not kept', async () => {
+    const earlier = lastLoaded.beginReload({ onItsOwn: true });
     lastLoaded.beginReload({ onItsOwn: false });
-    answer(before);
-    await late;
+    await lastLoaded.load(earlier, website, 'allActive', async () => other);
     azureDevOps.loseConnection('before an answer');
 
     expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+
+  test.each([
+    ['answer', async () => other],
+    [
+      'failure',
+      async () => {
+        throw new Failure('You are no longer signed in to Azure DevOps. Sign in again.', 'signIn');
+      },
+    ],
+  ])('a late %s to an earlier reload does not replace what a later one loaded', async (_, query) => {
+    const earlier = lastLoaded.beginReload({ onItsOwn: true });
+    await load('on its own');
+    await lastLoaded.load(earlier, website, 'allActive', query);
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toEqual(before);
   });
 
   test('one list is not kept in place of another', async () => {

@@ -2,11 +2,13 @@ import { Failure } from './failure';
 import { createPullRequestLists, type Get, type PullRequestLists } from './pullRequestLists';
 import type { Repository } from './repositories';
 
-export { describeFailures, describeGitFailure, type FailedList, Failure, type Remedy } from './failure';
+export { describeGitFailure, Failure, type Remedy } from './failure';
 export { Freshness } from './freshness';
 export { LastLoaded } from './lastLoaded';
 export {
   describeEmptiness,
+  describeFailures,
+  type FailedList,
   type PullRequest,
   type PullRequestList,
   type PullRequestLists,
