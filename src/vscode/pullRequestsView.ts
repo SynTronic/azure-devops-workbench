@@ -2,19 +2,28 @@ import * as vscode from 'vscode';
 import {
   type Core,
   describeFailures,
-  Failure,
+  type Failure,
   idOf,
+  isWorthReloading,
   type PullRequest,
   type Repository,
   recognizeRepositories,
 } from '../core/index';
-import { isSignedIn } from './authentication';
 
 type Node =
   | { is: 'repository'; repository: Repository }
   | { is: 'allActive'; repository: Repository }
   | { is: 'pullRequest'; repository: Repository; pullRequest: PullRequest }
-  | { is: 'signIn'; label: string };
+  | { is: 'empty' }
+  | { is: 'remedy'; remedy: Remedy };
+
+type Remedy = NonNullable<Failure['remedy']>;
+
+/** What the person can press after a failure. */
+const remedies: Record<Remedy, { label: string; icon: string; command: string }> = {
+  signIn: { label: 'Sign in again', icon: 'account', command: 'azureDevOpsWorkbench.signIn' },
+  retry: { label: 'Try again', icon: 'refresh', command: 'azureDevOpsWorkbench.refresh' },
+};
 
 /** What the view holds; the welcome text in package.json is chosen by it. */
 type State = 'signedOut' | 'lists';
@@ -23,6 +32,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   private readonly changed = new vscode.EventEmitter<undefined>();
   private readonly view: vscode.TreeView<Node>;
   private refreshCount = 0;
+  private loadedAt = 0;
   private repositories: Repository[] = [];
   private readonly failures = new Map<Repository, string>();
 
@@ -38,6 +48,11 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   refresh(): void {
     this.refreshCount += 1;
     this.changed.fire(undefined);
+  }
+
+  /** To be called when the person returns to the window. */
+  refreshOnReturn(): void {
+    if (isWorthReloading(this.loadedAt, Date.now())) this.refresh();
   }
 
   dispose(): void {
@@ -74,10 +89,13 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       }
       case 'pullRequest':
         return pullRequestItem(node.repository, node.pullRequest);
-      case 'signIn': {
-        const item = new vscode.TreeItem(node.label);
-        item.iconPath = new vscode.ThemeIcon('account');
-        item.command = { command: 'azureDevOpsWorkbench.signIn', title: 'Sign in' };
+      case 'empty':
+        return new vscode.TreeItem('No active Pull Requests');
+      case 'remedy': {
+        const { label, icon, command } = remedies[node.remedy];
+        const item = new vscode.TreeItem(label);
+        item.iconPath = new vscode.ThemeIcon(icon);
+        item.command = { command, title: label };
         return item;
       }
     }
@@ -85,11 +103,12 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getRoots(): Promise<Node[]> {
     const startedAt = this.refreshCount;
+    this.loadedAt = Date.now();
     try {
-      if (!(await isSignedIn())) return this.show('signedOut', [], startedAt);
+      if (!(await this.core.isSignedIn())) return this.show('signedOut', [], startedAt);
     } catch (error) {
-      const message = `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`;
-      return this.show('lists', [{ is: 'signIn', label: 'Sign in' }], startedAt, message);
+      const failure = error as Failure;
+      return this.show('lists', remedyNodes(failure), startedAt, failure.message);
     }
     const { repositories, explanation } = recognizeRepositories(await this.getRemoteAddresses());
     const is = repositories.length > 1 ? 'repository' : 'allActive';
@@ -111,18 +130,22 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     const startedAt = this.refreshCount;
     try {
       const pullRequests = await this.core.allActive(repository);
+      if (pullRequests.length === 0) return [{ is: 'empty' }];
       return pullRequests.map((pullRequest) => ({ is: 'pullRequest', repository, pullRequest }));
     } catch (error) {
+      const failure = error as Failure;
       // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
       if (startedAt === this.refreshCount) {
-        this.failures.set(repository, (error as Error).message);
+        this.failures.set(repository, failure.message);
         this.view.message = describeFailures(this.repositories, this.failures);
       }
-      return error instanceof Failure && error.kind === 'signInRefused'
-        ? [{ is: 'signIn', label: 'Sign in with another account' }]
-        : [];
+      return remedyNodes(failure);
     }
   }
+}
+
+function remedyNodes({ remedy }: Failure): Node[] {
+  return remedy ? [{ is: 'remedy', remedy }] : [];
 }
 
 function pullRequestItem(

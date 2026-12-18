@@ -52,8 +52,23 @@
         "command": "azureDevOpsWorkbench.signIn",
         "title": "Sign in",
         "category": "Azure DevOps"
+      },
+      {
+        "command": "azureDevOpsWorkbench.refresh",
+        "title": "Refresh",
+        "category": "Azure DevOps",
+        "icon": "$(refresh)"
       }
-    ]
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "azureDevOpsWorkbench.refresh",
+          "when": "view == azureDevOpsWorkbench.pullRequests",
+          "group": "navigation"
+        }
+      ]
+    }
   },
   "scripts": {
     "build": "node build.ts",

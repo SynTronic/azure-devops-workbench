@@ -5,15 +5,13 @@ const provider = 'microsoft';
 /** The permissions VS Code asks the Microsoft account for; the identifier is that of Azure DevOps. */
 const scopes = ['499b84ac-1321-427f-aa17-267ca6975798/.default', 'offline_access'];
 
-/** VS Code keeps the session between its restarts, so nothing is stored here. Rejects when VS Code cannot tell. */
-export async function isSignedIn(): Promise<boolean> {
-  return (await currentSession()) !== undefined;
-}
-
-export async function getAccessToken(): Promise<string> {
-  const session = await currentSession();
-  if (!session) throw new Error('You are signed out of Azure DevOps.');
-  return session.accessToken;
+/**
+ * Gives nothing when the person is signed out, and rejects when VS Code cannot tell. VS Code keeps the session between
+ * its restarts, so nothing is stored here.
+ */
+export async function getAccessToken(): Promise<string | undefined> {
+  const session = await vscode.authentication.getSession(provider, scopes, { silent: true });
+  return session?.accessToken;
 }
 
 /** Lets the person choose the account, so that a refused one can be replaced. Rejects when they give up. */
@@ -28,8 +26,4 @@ export function onDidChangeSignIn(listener: () => void): vscode.Disposable {
   return vscode.authentication.onDidChangeSessions((event) => {
     if (event.provider.id === provider) listener();
   });
-}
-
-function currentSession(): Thenable<vscode.AuthenticationSession | undefined> {
-  return vscode.authentication.getSession(provider, scopes, { silent: true });
 }

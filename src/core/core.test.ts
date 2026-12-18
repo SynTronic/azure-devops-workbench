@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { type FakeAzureDevOps, startFakeAzureDevOps } from '../../fake/index';
-import { type Core, createCore, describeFailures, Failure, recognizeRepositories } from './index';
+import {
+  type Core,
+  createCore,
+  describeFailures,
+  Failure,
+  isWorthReloading,
+  recognizeRepositories,
+} from './index';
 
 const website = { organization: 'contoso', project: 'Fabrikam', name: 'website' };
 
@@ -171,7 +178,7 @@ describe('failures of the open repositories are told together', () => {
   });
 });
 
-describe('when Azure DevOps turns the sign-in away', () => {
+describe('when Azure DevOps turns the sign-in away, the person is asked to sign in again', () => {
   beforeEach(() => {
     azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
   });
@@ -184,9 +191,9 @@ describe('when Azure DevOps turns the sign-in away', () => {
 
     const failure = await failureOf(core.allActive(website));
 
-    expect(failure.kind).toBe('signInRefused');
+    expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
-      "Azure DevOps did not accept your sign-in for the organization “contoso”. Your account may have no access to it, or the organization may not allow signing in from VS Code. Ask its administrator. Azure DevOps answered: TF400813: The user 'mira@contoso.example' is not authorized to access this resource.",
+      "Azure DevOps did not accept your sign-in for the organization “contoso”. It may have expired: sign in again. If that does not help, your account may have no access to the organization, or the organization may not allow signing in from VS Code. Ask its administrator. Azure DevOps answered: TF400813: The user 'mira@contoso.example' is not authorized to access this resource.",
     );
   });
 
@@ -195,22 +202,112 @@ describe('when Azure DevOps turns the sign-in away', () => {
 
     const failure = await failureOf(core.allActive(website));
 
-    expect(failure.kind).toBe('signInRefused');
+    expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
-      'Azure DevOps did not accept your sign-in for the organization “contoso”. Your account may have no access to it, or the organization may not allow signing in from VS Code. Ask its administrator.',
+      'Azure DevOps did not accept your sign-in for the organization “contoso”. It may have expired: sign in again. If that does not help, your account may have no access to the organization, or the organization may not allow signing in from VS Code. Ask its administrator.',
     );
   });
 });
 
-test('any other refusal is told in the words of Azure DevOps', async () => {
+describe('whether the person is signed in', () => {
+  const coreWith = (getAccessToken: () => Promise<string | undefined>) =>
+    createCore({ address: azureDevOps.address, getAccessToken });
+
+  test('is told by whether there is an access token', async () => {
+    expect(await core.isSignedIn()).toBe(true);
+    expect(await coreWith(async () => undefined).isSignedIn()).toBe(false);
+  });
+
+  test('a sign-in that has ended since is a failure that asks to sign in again', async () => {
+    const failure = await failureOf(coreWith(async () => undefined).allActive(website));
+
+    expect(failure.remedy).toBe('signIn');
+    expect(failure.message).toBe('You are no longer signed in to Azure DevOps. Sign in again.');
+  });
+
+  test('a sign-in that cannot be read is the same failure for every query', async () => {
+    const unreadable = coreWith(async () => {
+      throw new Error('The keychain is locked.');
+    });
+
+    for (const query of [unreadable.isSignedIn(), unreadable.allActive(website)]) {
+      const failure = await failureOf(query);
+      expect(failure.remedy).toBe('signIn');
+      expect(failure.message).toBe(
+        'VS Code could not tell whether you are signed in. It answered: The keychain is locked.',
+      );
+    }
+  });
+});
+
+test('any other refusal is told in the words of Azure DevOps, and can be retried', async () => {
   const failure = await failureOf(
     core.allActive({ organization: 'contoso', project: 'Fabrikam', name: 'missing' }),
   );
 
-  expect(failure.kind).toBe('other');
+  expect(failure.remedy).toBe('retry');
   expect(failure.message).toBe(
     'Azure DevOps answered: TF401019: The Git repository with name or identifier missing does not exist or you do not have permissions for the operation you are attempting.',
   );
+});
+
+test('a refusal for lack of permission says that it was refused, and offers nothing that would not help', async () => {
+  azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+  azureDevOps.denyPermission("TF401027: You need the Git 'GenericRead' permission to perform this action.");
+
+  const failure = await failureOf(core.allActive(website));
+
+  expect(failure.remedy).toBeUndefined();
+  expect(failure.message).toBe(
+    "Azure DevOps refused this: your account does not have the permission for it. Azure DevOps answered: TF401027: You need the Git 'GenericRead' permission to perform this action.",
+  );
+});
+
+describe('a lost connection is explained and can be retried', () => {
+  beforeEach(() => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+  });
+
+  test.each([
+    ['before an answer', 'before an answer'],
+    ['in the middle of an answer', 'within an answer'],
+  ] as const)('lost %s', async (_, when) => {
+    azureDevOps.loseConnection(when);
+
+    const failure = await failureOf(core.allActive(website));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(
+      /^Azure DevOps could not be reached, or its answer did not arrive\. Check your connection and try again\. The reason: .+$/,
+    );
+
+    azureDevOps.restoreConnection();
+    expect(await core.allActive(website)).toMatchObject([{ title: 'Add a search box' }]);
+  });
+
+  test('no answer comes', async () => {
+    azureDevOps.loseConnection('silently');
+    const impatient = createCore({
+      address: azureDevOps.address,
+      getAccessToken: async () => azureDevOps.issueToken(),
+      timeout: 50,
+    });
+
+    const failure = await failureOf(impatient.allActive(website));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toMatch(/^Azure DevOps could not be reached, .* The reason: .*timeout/);
+  });
+});
+
+test.each([
+  ['a moment ago, so switching windows back and forth asks nothing', '12:00:09', false],
+  ['a while ago', '12:00:10', true],
+])('on return to the window the lists are reloaded only when loaded a while ago: %s', (_, now, expected) => {
+  const at = (time: string) => Date.parse(`2026-12-18T${time}Z`);
+  expect(isWorthReloading(at('12:00:00'), at(now))).toBe(expected);
 });
 
 async function failureOf(query: Promise<unknown>): Promise<Failure> {

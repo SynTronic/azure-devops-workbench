@@ -28,6 +28,9 @@ interface PullRequestResponse {
  */
 type SignInRefusal = { with: 'status'; reason: string } | { with: 'sign-in page' };
 
+/** How the connection is lost: closed at once, closed within an answer, or kept open without an answer. */
+type ConnectionLoss = 'before an answer' | 'within an answer' | 'silently';
+
 /**
  * Starts a stand-in for Azure DevOps Services that answers over HTTP and keeps its state in memory.
  * It answers only the requests the core makes.
@@ -37,8 +40,21 @@ export async function startFakeAzureDevOps() {
   const pullRequests = new Map<string, PullRequestResponse[]>();
   let lastPullRequestId = 0;
   let refusal: SignInRefusal | undefined;
+  let denial: string | undefined;
+  let connectionLoss: ConnectionLoss | undefined;
 
   const server = createServer((request, response) => {
+    if (connectionLoss === 'silently') return;
+    if (connectionLoss === 'before an answer') {
+      request.socket.destroy();
+      return;
+    }
+    if (connectionLoss === 'within an answer') {
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': 100 });
+      response.write('{"value":[', () => request.socket.destroy());
+      return;
+    }
+
     const url = new URL(request.url ?? '/', 'http://fake');
     const token = request.headers.authorization?.replace(/^Bearer /, '');
 
@@ -54,6 +70,13 @@ export async function startFakeAzureDevOps() {
         'X-TFS-ServiceError': encodeURIComponent(reason).replaceAll('%20', '+'),
       });
       response.end('<!DOCTYPE html><title>Access Denied</title>');
+      return;
+    }
+
+    // The status is named at https://learn.microsoft.com/en-us/azure/devops/integrate/how-to/call-rest-api?view=azure-devops
+    // The body is not: it rests on the one below, for a repository that is not found.
+    if (denial) {
+      answer(response, 403, { message: denial });
       return;
     }
 
@@ -91,6 +114,20 @@ export async function startFakeAzureDevOps() {
     /** From now on every request is turned away, whatever its token. */
     refuseSignIn(how: SignInRefusal): void {
       refusal = how;
+    },
+
+    /** From now on every request is refused for lack of permission, with this reason. */
+    denyPermission(reason: string): void {
+      denial = reason;
+    },
+
+    /** From now on no request is answered, until the connection is restored. */
+    loseConnection(how: ConnectionLoss): void {
+      connectionLoss = how;
+    },
+
+    restoreConnection(): void {
+      connectionLoss = undefined;
     },
 
     addRepository(organization: string, project: string, name: string) {
