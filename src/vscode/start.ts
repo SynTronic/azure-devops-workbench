@@ -1,26 +1,22 @@
 import * as vscode from 'vscode';
-import { createCore } from '../core/index';
+import { type Addresses, createCore } from '../core/index';
 import { getAccessToken, onDidChangeSignIn, signIn } from './authentication';
-import { RemoteAddresses } from './git';
+import { OpenRepositories } from './git';
 import { PullRequestsView } from './pullRequestsView';
 
-/** Starts the extension against the Azure DevOps that answers at the address. */
-export function start(context: vscode.ExtensionContext, address: string): void {
-  const core = createCore({ address, getAccessToken });
-  const remoteAddresses = new RemoteAddresses();
-  const gitIsReady = remoteAddresses.start();
-  const view = new PullRequestsView(core, async () => {
-    await gitIsReady;
-    return remoteAddresses.current;
-  });
+/** Starts the extension against the Azure DevOps that answers at the addresses. */
+export function start(context: vscode.ExtensionContext, addresses: Addresses): void {
+  const core = createCore({ ...addresses, getAccessToken });
+  const openRepositories = new OpenRepositories();
+  const view = new PullRequestsView(core, openRepositories);
 
   // VS Code also reports when the person pauses and resumes work within the window; only a return to it matters.
   let wasFocused = vscode.window.state.focused;
 
   context.subscriptions.push(
-    remoteAddresses,
+    openRepositories,
     view,
-    remoteAddresses.onDidChange(() => view.refresh()),
+    openRepositories.onDidChange(() => view.refresh({ onItsOwn: true })),
     onDidChangeSignIn(() => view.refresh()),
     vscode.window.onDidChangeWindowState(({ focused }) => {
       if (focused && !wasFocused) view.refreshOnReturn();

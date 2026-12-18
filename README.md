@@ -3,7 +3,8 @@
 Review pull requests and browse work items without leaving VS Code.
 
 > **Status: early development.** It signs in with a Microsoft account and lists the active pull requests of the open
-> repositories. It is not on the Marketplace yet.
+> repositories: those of your local branches, those waiting for your review, your own, and all. It is not on the
+> Marketplace yet.
 
 ## Planned for the first version
 

@@ -11,21 +11,43 @@ beforeEach(async () => {
 
 afterEach(() => azureDevOps.stop());
 
-test('after signing in, All Active in the sidebar holds the Pull Requests of the open repository', async () => {
+test('after signing in, the sidebar holds the lists of the open repository, and follows its current branch', async () => {
+  azureDevOps.addGroup('Website Team', ['Mira Holt']);
   const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
-  repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
-  repository.addPullRequest({ title: 'Try a new menu', createdBy: 'Jonas Field', isDraft: true });
+  repository.addPullRequest({
+    title: 'Add a search box',
+    createdBy: 'Jonas Field',
+    sourceBranch: 'feature/search',
+    reviewers: { 'Website Team': 0 },
+  });
+  repository.addPullRequest({ title: 'Try a new menu', createdBy: 'Mira Holt', isDraft: true });
+  const search = expect.stringMatching(/^Add a search box\s*!1 by Jonas Field$/);
+  const menu = expect.stringMatching(/^Try a new menu\s*Draft · !2 by Mira Holt$/);
 
   await inWindow(
     { azureDevOps, remoteAddress: 'https://dev.azure.com/contoso/Fabrikam/_git/website' },
-    async (window) => {
+    async (window, git) => {
       const items = await signIn(window);
-      await items.nth(1).waitFor();
-      expect(await items.allInnerTexts()).toEqual([
+      const withoutLocal = [
+        'Waiting For My Review',
+        search,
+        'Created By Me',
+        menu,
         'All Active',
-        expect.stringMatching(/^Try a new menu\s*Draft · !2 by Jonas Field$/),
-        expect.stringMatching(/^Add a search box\s*!1 by Mira Holt$/),
+        menu,
+        search,
+      ];
+      const expectItems = (expected: unknown[]) =>
+        expect.poll(() => items.allInnerTexts(), { timeout: 30_000 }).toEqual(expected);
+
+      await expectItems([
+        'Local Pull Request Branches',
+        'No active Pull Requests from your local branches',
+        ...withoutLocal,
       ]);
+
+      git('switch', '--quiet', '--create', 'feature/search');
+      await expectItems(['Local Pull Request Branches', search, ...withoutLocal]);
     },
   );
 });
@@ -37,25 +59,25 @@ test('the Refresh button fills an empty list, and a lost connection is explained
     { azureDevOps, remoteAddress: 'https://dev.azure.com/contoso/Fabrikam/_git/website' },
     async (window) => {
       const items = await signIn(window);
-      await items.filter({ hasText: 'No active Pull Requests' }).waitFor();
+      await items.filter({ hasText: /^No active Pull Requests$/ }).waitFor();
 
       repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
       // VS Code shows the buttons of a view while the pointer or the keyboard is in it.
       await items.first().hover();
       const refresh = window.getByRole('button', { name: 'Refresh', exact: true });
       await refresh.click();
-      await items.filter({ hasText: 'Add a search box' }).waitFor();
+      await items.filter({ hasText: 'Add a search box' }).first().waitFor();
 
       azureDevOps.loseConnection('before an answer');
       await refresh.click();
-      const retry = items.filter({ hasText: 'Try again' });
+      const retry = items.filter({ hasText: 'Try again' }).first();
       await retry.waitFor();
       const explanation = window.getByText('Azure DevOps could not be reached');
       await explanation.waitFor();
 
       azureDevOps.restoreConnection();
       await retry.click();
-      await items.filter({ hasText: 'Add a search box' }).waitFor();
+      await items.filter({ hasText: 'Add a search box' }).first().waitFor();
       await explanation.waitFor({ state: 'hidden' });
     },
   );

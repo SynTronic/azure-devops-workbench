@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { type FakeAzureDevOps, startFakeAzureDevOps } from '../../fake/index';
+import { type FakeAzureDevOps, type FakeRepository, startFakeAzureDevOps } from '../../fake/index';
 import {
   type Core,
   createCore,
   describeEmptiness,
   describeFailures,
+  describeGitFailure,
   Failure,
   Freshness,
+  isCloneOf,
   LastLoaded,
+  type PullRequestList,
+  pullRequestLists,
   recognizeRepositories,
 } from './index';
 
@@ -18,8 +22,8 @@ let core: Core;
 
 beforeEach(async () => {
   azureDevOps = await startFakeAzureDevOps();
-  const token = azureDevOps.issueToken();
-  core = createCore({ address: azureDevOps.address, getAccessToken: async () => token });
+  const token = azureDevOps.issueToken('Mira Holt');
+  core = createCore({ ...azureDevOps.addresses, getAccessToken: async () => token });
 });
 
 afterEach(() => azureDevOps.stop());
@@ -34,10 +38,343 @@ test('All Active lists the active Pull Requests of the repository, and tells dra
     .addRepository('contoso', 'Fabrikam', 'api')
     .addPullRequest({ title: 'Elsewhere', createdBy: 'Mira Holt' });
 
-  expect(await core.allActive(website)).toEqual([
+  expect(await core.listsOf(website).allActive()).toEqual([
     { id: 2, title: 'Try a new menu', createdBy: 'Jonas Field', isDraft: true },
     { id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false },
   ]);
+});
+
+describe('Waiting For My Review', () => {
+  let repository: FakeRepository;
+  const waiting = async () =>
+    (await core.listsOf(website).waitingForMyReview()).map(({ title }) => title).reverse();
+
+  beforeEach(() => {
+    repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+    azureDevOps.addGroup('Website Team', ['Mira Holt', 'Jonas Field']);
+    azureDevOps.addGroup('Everyone Who Reviews', ['Website Team']);
+    azureDevOps.addGroup('Payments Team', ['Jonas Field']);
+  });
+
+  test('holds what has the signed-in person, or a group they belong to, as a Reviewer', async () => {
+    const add = (title: string, ...reviewers: string[]) =>
+      repository.addPullRequest({
+        title,
+        createdBy: 'Ada Brook',
+        reviewers: Object.fromEntries(reviewers.map((reviewer) => [reviewer, 0])),
+      });
+    add('For me', 'Mira Holt');
+    add('For my group', 'Website Team');
+    add('For a group my group is in', 'Everyone Who Reviews');
+    add('For one of two groups', 'Payments Team', 'Website Team');
+    add('For someone else', 'Jonas Field');
+    add('For another group', 'Payments Team');
+    add('For nobody');
+
+    expect(await waiting()).toEqual([
+      'For me',
+      'For my group',
+      'For a group my group is in',
+      'For one of two groups',
+    ]);
+  });
+
+  test('leaves out what the person has voted on, whatever the Vote', async () => {
+    for (const vote of [10, 5, 0, -5, -10]) {
+      repository.addPullRequest({
+        title: `My Vote is ${vote}`,
+        createdBy: 'Ada Brook',
+        reviewers: { 'Mira Holt': vote, 'Website Team': vote },
+      });
+    }
+
+    expect(await waiting()).toEqual(['My Vote is 0']);
+  });
+
+  test('keeps what only others in the group have voted on', async () => {
+    repository.addPullRequest({
+      title: 'Approved by Jonas',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Jonas Field': 10, 'Website Team': 10 },
+    });
+
+    expect(await waiting()).toEqual(['Approved by Jonas']);
+  });
+
+  test('leaves out drafts and what is no longer active', async () => {
+    const reviewers = { 'Mira Holt': 0, 'Website Team': 0 };
+    repository.addPullRequest({ title: 'Draft', createdBy: 'Ada Brook', isDraft: true, reviewers });
+    repository.addPullRequest({ title: 'Done', createdBy: 'Ada Brook', status: 'completed', reviewers });
+
+    expect(await waiting()).toEqual([]);
+  });
+
+  test('finds my group among very many', async () => {
+    const reviewers = Object.fromEntries(
+      Array.from({ length: 500 }, (_, index) => {
+        azureDevOps.addGroup(`Team ${index}`, index === 499 ? ['Mira Holt'] : ['Jonas Field']);
+        return [`Team ${index}`, 0];
+      }),
+    );
+    repository.addPullRequest({ title: 'For all teams', createdBy: 'Ada Brook', reviewers });
+
+    expect(await waiting()).toEqual(['For all teams']);
+  });
+
+  test('is not disturbed by a Reviewer group that no longer exists', async () => {
+    azureDevOps.addGroup('Former Team', ['Mira Holt']);
+    repository.addPullRequest({
+      title: 'For a former group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Former Team': 0 },
+    });
+    repository.addPullRequest({
+      title: 'For my group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Website Team': 0 },
+    });
+    azureDevOps.hideIdentity('Former Team');
+
+    expect(await waiting()).toEqual(['For my group']);
+  });
+
+  test('when Azure DevOps does not tell the groups of the person, it fails rather than miss some', async () => {
+    repository.addPullRequest({
+      title: 'For my group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Website Team': 0 },
+    });
+    azureDevOps.hideIdentity('Mira Holt');
+
+    const failure = await failureOf(waiting());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe(
+      'Azure DevOps did not tell which groups you belong to, so it is not known which Pull Requests are waiting for your review.',
+    );
+  });
+
+  test('leaves out what the person has declined to review, also when their group is a Reviewer', async () => {
+    repository.addPullRequest({
+      title: 'Declined',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Mira Holt': 'declined', 'Website Team': 0 },
+    });
+    repository.addPullRequest({
+      title: 'Declined by Jonas',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Jonas Field': 'declined', 'Website Team': 0 },
+    });
+
+    expect(await waiting()).toEqual(['Declined by Jonas']);
+  });
+
+  test('holds a Pull Request of the person only when they are a Reviewer themselves', async () => {
+    repository.addPullRequest({
+      title: 'Mine, for my group',
+      createdBy: 'Mira Holt',
+      reviewers: { 'Website Team': 0 },
+    });
+    repository.addPullRequest({
+      title: 'Mine, for me',
+      createdBy: 'Mira Holt',
+      reviewers: { 'Mira Holt': 0, 'Website Team': 0 },
+    });
+
+    expect(await waiting()).toEqual(['Mine, for me']);
+  });
+
+  test('when groups cannot be asked about, it fails rather than miss some, and the other lists do not', async () => {
+    repository.addPullRequest({
+      title: 'For my group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Website Team': 0 },
+    });
+    repository.addPullRequest({ title: 'Mine', createdBy: 'Mira Holt' });
+    const token = azureDevOps.issueToken('Mira Holt');
+    const lists = createCore({
+      ...azureDevOps.addresses,
+      identityAddress: 'http://127.0.0.1:1',
+      getAccessToken: async () => token,
+    }).listsOf(website);
+
+    expect((await failureOf(lists.waitingForMyReview())).remedy).toBe('retry');
+    expect(await lists.createdByMe()).toHaveLength(1);
+    expect(await lists.allActive()).toHaveLength(2);
+  });
+});
+
+describe('Local Pull Request Branches', () => {
+  test('lists the active Pull Requests whose source branch is among the local ones', async () => {
+    const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+    const add = (title: string, sourceBranch: string, more = {}) =>
+      repository.addPullRequest({ title, createdBy: 'Jonas Field', sourceBranch, ...more });
+    add('Add a search box', 'feature/search');
+    add('Try a new menu', 'feature/menu', { isDraft: true });
+    add('Not here', 'feature/elsewhere');
+    add('Only its name begins the same', 'feature/search-2');
+    add('Old news', 'feature/search', { status: 'completed' });
+    // It comes from a branch of another repository that happens to have the same name.
+    add('From a fork', 'feature/search', { isFromFork: true });
+
+    const { localPullRequestBranches } = core.listsOf(website);
+
+    expect(await localPullRequestBranches(['main', 'feature/search', 'feature/menu'])).toMatchObject([
+      { title: 'Try a new menu' },
+      { title: 'Add a search box' },
+    ]);
+    expect(await localPullRequestBranches([])).toEqual([]);
+  });
+
+  test('takes the branches of every open clone of the repository, and of no other', () => {
+    expect(isCloneOf(website, ['https://dev.azure.com/contoso/Fabrikam/_git/website'])).toBe(true);
+    expect(isCloneOf(website, ['git@ssh.dev.azure.com:v3/Contoso/fabrikam/Website'])).toBe(true);
+    expect(isCloneOf(website, ['https://dev.azure.com/contoso/Fabrikam/_git/api'])).toBe(false);
+    expect(isCloneOf(website, ['https://github.com/contoso/website.git'])).toBe(false);
+  });
+
+  test('when Git does not tell the branches, its reason is told and it can be retried', () => {
+    const failure = describeGitFailure(new Error('The repository is locked.'));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe(
+      'Git did not list your local branches. It answered: The repository is locked.',
+    );
+  });
+});
+
+test('Created By Me lists the active Pull Requests of the signed-in person, drafts included', async () => {
+  const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+  repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+  repository.addPullRequest({ title: 'Fix the footer', createdBy: 'Jonas Field' });
+  repository.addPullRequest({ title: 'Try a new menu', createdBy: 'Mira Holt', isDraft: true });
+  repository.addPullRequest({ title: 'Old news', createdBy: 'Mira Holt', status: 'completed' });
+
+  expect(await core.listsOf(website).createdByMe()).toEqual([
+    { id: 3, title: 'Try a new menu', createdBy: 'Mira Holt', isDraft: true },
+    { id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false },
+  ]);
+});
+
+describe('the lists of a repository', () => {
+  test('asked for together, they are loaded once', async () => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+    const token = azureDevOps.issueToken('Mira Holt');
+    let requests = 0;
+    const lists = createCore({
+      ...azureDevOps.addresses,
+      getAccessToken: async () => {
+        requests += 1;
+        return token;
+      },
+    }).listsOf(website);
+
+    await Promise.all([
+      lists.localPullRequestBranches(['main']),
+      lists.waitingForMyReview(),
+      lists.createdByMe(),
+      lists.allActive(),
+    ]);
+
+    // One for the Pull Requests, one for who is signed in.
+    expect(requests).toBe(2);
+  });
+
+  test('one asked for later, such as one that was collapsed, holds what is there by then', async () => {
+    const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+    const lists = core.listsOf(website);
+    expect(await lists.createdByMe()).toEqual([]);
+
+    repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+
+    expect(await lists.allActive()).toMatchObject([{ title: 'Add a search box' }]);
+  });
+});
+
+describe('a list longer than one answer', () => {
+  let repository: FakeRepository;
+
+  beforeEach(() => {
+    repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
+    for (let count = 0; count < 250; count += 1) {
+      repository.addPullRequest({ title: 'Update a package', createdBy: 'Jonas Field' });
+    }
+  });
+
+  test('is complete', async () => {
+    const ids = (await core.listsOf(website).allActive()).map(({ id }) => id);
+
+    expect(ids).toEqual(Array.from({ length: 250 }, (_, index) => 250 - index));
+  });
+
+  describe('while others work on the repository', () => {
+    /** The numbers All Active holds when something happens before each of its answers but the first. */
+    const idsWhen = async (happens: () => void) => {
+      const token = azureDevOps.issueToken('Mira Holt');
+      let requests = 0;
+      const core = createCore({
+        ...azureDevOps.addresses,
+        getAccessToken: async () => {
+          requests += 1;
+          if (requests > 1) happens();
+          return token;
+        },
+      });
+      return (await core.listsOf(website).allActive()).map(({ id }) => id);
+    };
+
+    test('holds each Pull Request once when a new one moves the rest', async () => {
+      const ids = await idsWhen(() =>
+        repository.addPullRequest({ title: 'Just in', createdBy: 'Jonas Field' }),
+      );
+
+      expect(ids).toEqual(Array.from({ length: 250 }, (_, index) => 250 - index));
+    });
+
+    test.each([3, 60])('misses none that is still active when %i are completed', async (count) => {
+      const completed = Array.from({ length: count }, (_, index) => 250 - index);
+
+      const ids = await idsWhen(() => {
+        for (const id of completed) repository.completePullRequest(id);
+      });
+
+      expect(ids).toEqual(
+        expect.arrayContaining(Array.from({ length: 250 - count }, (_, index) => index + 1)),
+      );
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    describe('all the time', () => {
+      const completeNewest = (count: number) => {
+        for (const id of newestFirst.splice(0, count)) repository.completePullRequest(id);
+      };
+      let newestFirst: number[];
+
+      beforeEach(() => {
+        for (let count = 0; count < 200; count += 1) {
+          repository.addPullRequest({ title: 'Update a package', createdBy: 'Jonas Field' });
+        }
+        newestFirst = Array.from({ length: 450 }, (_, index) => 450 - index);
+      });
+
+      test('misses none that is still active when a few are completed before each answer', async () => {
+        const ids = await idsWhen(() => completeNewest(8));
+
+        expect(ids).toEqual(expect.arrayContaining(newestFirst));
+      });
+
+      test('gives up and can be retried when too many are', async () => {
+        const failure = await failureOf(idsWhen(() => completeNewest(20)));
+
+        expect(failure.remedy).toBe('retry');
+        expect(failure.message).toBe(
+          'The active Pull Requests changed too quickly to list them all. Try again in a moment.',
+        );
+      });
+    });
+  });
 });
 
 describe('a repository is recognized however it was cloned', () => {
@@ -80,7 +417,7 @@ test.each([
     expect(repositories).toEqual([
       { organization: 'contoso', project: 'Fabrikam Fiber', name: 'café & shop #1' },
     ]);
-    expect(await Promise.all(repositories.map((each) => core.allActive(each)))).toMatchObject([
+    expect(await Promise.all(repositories.map((each) => core.listsOf(each).allActive()))).toMatchObject([
       [{ title: 'Add a search box' }],
     ]);
   },
@@ -159,24 +496,38 @@ describe('when no open repository is from Azure DevOps Services, the reason is t
 describe('failures of the open repositories are told together', () => {
   const api = { ...website, name: 'api' };
   const tools = { ...website, name: 'tools' };
+  const failed = (
+    repository: typeof website,
+    message: string,
+    lists: readonly PullRequestList[] = pullRequestLists,
+  ) => lists.map((list) => ({ repository, list, message }));
 
-  test('with one repository open, its failure needs no name', () => {
-    expect(describeFailures([website], new Map([[website, 'No answer.']]))).toBe('No answer.');
+  test('with one repository open, a failure of all its lists needs no name', () => {
+    expect(describeFailures([website], failed(website, 'No answer.'))).toBe('No answer.');
+  });
+
+  test('a failure of some of its lists names them', () => {
+    expect(
+      describeFailures(
+        [website],
+        failed(website, 'No answer.', ['createdByMe', 'waitingForMyReview', 'createdByMe']),
+      ),
+    ).toBe('Waiting For My Review, Created By Me: No answer.');
   });
 
   test('with several open, each failure names its repositories, and the same failure is told once', () => {
-    const failures = new Map([
-      [tools, 'No answer.'],
-      [api, 'Not found.'],
-      [website, 'No answer.'],
-    ]);
+    const failures = [
+      ...failed(tools, 'No answer.', ['waitingForMyReview']),
+      ...failed(api, 'Not found.'),
+      ...failed(website, 'No answer.'),
+    ];
     expect(describeFailures([website, api, tools], failures)).toBe(
-      'Fabrikam/website, Fabrikam/tools: No answer. Fabrikam/api: Not found.',
+      'Fabrikam/website, Fabrikam/tools (Waiting For My Review): No answer. Fabrikam/api: Not found.',
     );
   });
 
   test('without a failure there is nothing to tell', () => {
-    expect(describeFailures([website, api], new Map())).toBeUndefined();
+    expect(describeFailures([website, api], [])).toBeUndefined();
   });
 });
 
@@ -191,7 +542,7 @@ describe('when Azure DevOps turns the sign-in away, the person is asked to sign 
       reason: "TF400813: The user 'mira@contoso.example' is not authorized to access this resource.",
     });
 
-    const failure = await failureOf(core.allActive(website));
+    const failure = await failureOf(core.listsOf(website).allActive());
 
     expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
@@ -202,7 +553,7 @@ describe('when Azure DevOps turns the sign-in away, the person is asked to sign 
   test('the sign-in page in place of the data is the same failure', async () => {
     azureDevOps.refuseSignIn({ with: 'sign-in page' });
 
-    const failure = await failureOf(core.allActive(website));
+    const failure = await failureOf(core.listsOf(website).allActive());
 
     expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe(
@@ -213,7 +564,7 @@ describe('when Azure DevOps turns the sign-in away, the person is asked to sign 
 
 describe('whether the person is signed in', () => {
   const coreWith = (getAccessToken: () => Promise<string | undefined>) =>
-    createCore({ address: azureDevOps.address, getAccessToken });
+    createCore({ ...azureDevOps.addresses, getAccessToken });
 
   test('is told by whether there is an access token', async () => {
     expect(await core.isSignedIn()).toBe(true);
@@ -232,7 +583,7 @@ describe('whether the person is signed in', () => {
 
   test('a sign-in that VS Code never tells about is given up on, and can be retried', async () => {
     const silent = createCore({
-      address: azureDevOps.address,
+      ...azureDevOps.addresses,
       getAccessToken: () => new Promise(() => {}),
       timeout: 50,
     });
@@ -244,7 +595,11 @@ describe('whether the person is signed in', () => {
   });
 
   test('a sign-in that has ended since is a failure that asks to sign in again', async () => {
-    const failure = await failureOf(coreWith(async () => undefined).allActive(website));
+    const failure = await failureOf(
+      coreWith(async () => undefined)
+        .listsOf(website)
+        .allActive(),
+    );
 
     expect(failure.remedy).toBe('signIn');
     expect(failure.message).toBe('You are no longer signed in to Azure DevOps. Sign in again.');
@@ -255,7 +610,7 @@ describe('whether the person is signed in', () => {
       throw new Error('The keychain is locked.');
     });
 
-    for (const query of [unreadable.isSignedIn(), unreadable.allActive(website)]) {
+    for (const query of [unreadable.isSignedIn(), unreadable.listsOf(website).allActive()]) {
       const failure = await failureOf(query);
       expect(failure.remedy).toBe('signIn');
       expect(failure.message).toBe(
@@ -267,7 +622,7 @@ describe('whether the person is signed in', () => {
 
 test('any other refusal is told in the words of Azure DevOps, and can be retried', async () => {
   const failure = await failureOf(
-    core.allActive({ organization: 'contoso', project: 'Fabrikam', name: 'missing' }),
+    core.listsOf({ organization: 'contoso', project: 'Fabrikam', name: 'missing' }).allActive(),
   );
 
   expect(failure.remedy).toBe('retry');
@@ -280,7 +635,7 @@ test('a refusal for lack of permission says that it was refused, and offers noth
   azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
   azureDevOps.denyPermission("TF401027: You need the Git 'GenericRead' permission to perform this action.");
 
-  const failure = await failureOf(core.allActive(website));
+  const failure = await failureOf(core.listsOf(website).allActive());
 
   expect(failure.remedy).toBeUndefined();
   expect(failure.message).toBe(
@@ -298,7 +653,7 @@ describe('a lost connection is explained and can be retried', () => {
   test.each(['before an answer', 'within an answer'] as const)('lost %s', async (when) => {
     azureDevOps.loseConnection(when);
 
-    const failure = await failureOf(core.allActive(website));
+    const failure = await failureOf(core.listsOf(website).allActive());
 
     expect(failure.remedy).toBe('retry');
     expect(failure.message).toMatch(
@@ -306,18 +661,27 @@ describe('a lost connection is explained and can be retried', () => {
     );
 
     azureDevOps.restoreConnection();
-    expect(await core.allActive(website)).toMatchObject([{ title: 'Add a search box' }]);
+    expect(await core.listsOf(website).allActive()).toMatchObject([{ title: 'Add a search box' }]);
+  });
+
+  test('a list first asked for after the connection is back does not repeat the failure', async () => {
+    const lists = core.listsOf(website);
+    azureDevOps.loseConnection('before an answer');
+    await failureOf(lists.allActive());
+
+    azureDevOps.restoreConnection();
+    expect(await lists.createdByMe()).toMatchObject([{ title: 'Add a search box' }]);
   });
 
   test('no answer comes', async () => {
     azureDevOps.loseConnection('silently');
     const impatient = createCore({
-      address: azureDevOps.address,
-      getAccessToken: async () => azureDevOps.issueToken(),
+      ...azureDevOps.addresses,
+      getAccessToken: async () => azureDevOps.issueToken('Mira Holt'),
       timeout: 50,
     });
 
-    const failure = await failureOf(impatient.allActive(website));
+    const failure = await failureOf(impatient.listsOf(website).allActive());
 
     expect(failure.remedy).toBe('retry');
     expect(failure.message).toMatch(/^Azure DevOps could not be reached, .* The reason: .*timeout/);
@@ -327,8 +691,12 @@ describe('a lost connection is explained and can be retried', () => {
 describe('when a list cannot be reloaded', () => {
   const before = [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }];
   let lastLoaded: LastLoaded;
-  const load = (how: 'asked for' | 'on its own') =>
-    lastLoaded.load(website, () => core.allActive(website), { onItsOwn: how === 'on its own' });
+  const load = (how: 'asked for' | 'on its own', list: 'allActive' | 'createdByMe' = 'allActive') => {
+    const reload = lastLoaded.beginReload({ onItsOwn: how === 'on its own' });
+    return lastLoaded.load(reload, website, list, () => core.listsOf(website)[list]());
+  };
+
+  const other = [{ ...before[0], title: 'Earlier title' }] as typeof before;
 
   beforeEach(async () => {
     azureDevOps
@@ -371,6 +739,46 @@ describe('when a list cannot be reloaded', () => {
 
     expect(pullRequests).toBeUndefined();
     expect(failure?.remedy).toBe('signIn');
+  });
+
+  test('a reload that was asked for does not keep it even when only another list is loaded then', async () => {
+    await load('asked for', 'createdByMe');
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+
+  // A list of the tree that is about to be replaced can still be expanded, and an answer can be slow.
+  test('what a list from before a reload that was asked for loads is not kept', async () => {
+    const earlier = lastLoaded.beginReload({ onItsOwn: true });
+    lastLoaded.beginReload({ onItsOwn: false });
+    await lastLoaded.load(earlier, website, 'allActive', async () => other);
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+
+  test.each([
+    ['answer', async () => other],
+    [
+      'failure',
+      async () => {
+        throw new Failure('You are no longer signed in to Azure DevOps. Sign in again.', 'signIn');
+      },
+    ],
+  ])('a late %s to an earlier reload does not replace what a later one loaded', async (_, query) => {
+    const earlier = lastLoaded.beginReload({ onItsOwn: true });
+    await load('on its own');
+    await lastLoaded.load(earlier, website, 'allActive', query);
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toEqual(before);
+  });
+
+  test('one list is not kept in place of another', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own', 'createdByMe')).pullRequests).toBeUndefined();
   });
 
   test('once forgotten it is not kept', async () => {
@@ -420,12 +828,16 @@ describe('on return to the window the lists are reloaded without a burst of requ
   });
 });
 
-test('an empty list says that it is empty', async () => {
-  const repository = azureDevOps.addRepository('contoso', 'Fabrikam', 'website');
-  expect(describeEmptiness(await core.allActive(website))).toBe('No active Pull Requests');
-
-  repository.addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
-  expect(describeEmptiness(await core.allActive(website))).toBeUndefined();
+test.each([
+  ['localPullRequestBranches', 'No active Pull Requests from your local branches'],
+  ['waitingForMyReview', 'No Pull Requests are waiting for your review'],
+  ['createdByMe', 'No active Pull Requests created by you'],
+  ['allActive', 'No active Pull Requests'],
+] as const)('an empty list says that it is empty: %s', (list, emptiness) => {
+  expect(describeEmptiness(list, [])).toBe(emptiness);
+  expect(
+    describeEmptiness(list, [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }]),
+  ).toBeUndefined();
 });
 
 async function failureOf(query: Promise<unknown>): Promise<Failure> {

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { describeGitFailure, isCloneOf, type Repository } from '../core/index';
 
 /** The part of the interface of VS Code's built-in Git extension that is used here. */
 interface GitExtension {
@@ -17,23 +18,49 @@ interface GitApi {
 
 interface GitRepository {
   status(): Promise<void>;
+  getBranches(query: { remote: boolean }): Promise<{ readonly name?: string }[]>;
   readonly state: {
+    readonly HEAD?: { readonly name?: string };
     readonly remotes: readonly { readonly fetchUrl?: string }[];
     readonly onDidChange: vscode.Event<void>;
   };
 }
 
-/** The remote addresses of each repository open in VS Code, as Git finds them. */
-export class RemoteAddresses implements vscode.Disposable {
+/** The repositories open in VS Code, as Git finds them. */
+export class OpenRepositories implements vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
   private readonly subscriptions: vscode.Disposable[] = [this.changed];
   private git: GitApi | undefined;
   private lastSeen = '[]';
+  private readonly ready = this.start();
 
+  /** Fires when a repository is opened or closed, and when its remotes or its current branch change. */
   readonly onDidChange = this.changed.event;
 
+  /** The addresses of the remotes of each. */
+  async getRemoteAddresses(): Promise<string[][]> {
+    await this.ready;
+    return this.repositories.map(addressesOf);
+  }
+
+  /** The names of the local branches in every open clone of the repository. */
+  async getLocalBranches(repository: Repository): Promise<string[]> {
+    await this.ready;
+    const clones = this.repositories.filter((each) => isCloneOf(repository, addressesOf(each)));
+    try {
+      const branches = await Promise.all(clones.map((clone) => clone.getBranches({ remote: false })));
+      return branches.flat().flatMap(({ name }) => name ?? []);
+    } catch (error) {
+      throw describeGitFailure(error as Error);
+    }
+  }
+
+  dispose(): void {
+    for (const subscription of this.subscriptions) subscription.dispose();
+  }
+
   /** Resolves once Git has looked through the open folders and read the remotes of what it found. */
-  async start(): Promise<void> {
+  private async start(): Promise<void> {
     const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
     const exports = await extension?.activate();
     if (!exports) return;
@@ -46,14 +73,8 @@ export class RemoteAddresses implements vscode.Disposable {
     if (exports.enabled) await this.connect(exports.getAPI(1));
   }
 
-  get current(): string[][] {
-    return (this.git?.repositories ?? []).map(({ state }) =>
-      state.remotes.flatMap(({ fetchUrl }) => fetchUrl ?? []),
-    );
-  }
-
-  dispose(): void {
-    for (const subscription of this.subscriptions) subscription.dispose();
+  private get repositories(): readonly GitRepository[] {
+    return this.git?.repositories ?? [];
   }
 
   private async connect(git: GitApi): Promise<void> {
@@ -73,11 +94,17 @@ export class RemoteAddresses implements vscode.Disposable {
     this.announce();
   }
 
-  /** Git reports every change of a repository, such as an edited file; only a change of the addresses matters. */
+  /** Git reports every change of a repository, such as an edited file; only its addresses and current branch matter. */
   private announce(): void {
-    const seen = JSON.stringify(this.current);
+    const seen = JSON.stringify(
+      this.repositories.map((repository) => [repository.state.HEAD?.name, addressesOf(repository)]),
+    );
     if (seen === this.lastSeen) return;
     this.lastSeen = seen;
     this.changed.fire();
   }
+}
+
+function addressesOf({ state }: GitRepository): string[] {
+  return state.remotes.flatMap(({ fetchUrl }) => fetchUrl ?? []);
 }

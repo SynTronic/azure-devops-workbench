@@ -1,45 +1,54 @@
 import { Failure } from './failure';
+import { createPullRequestLists, type Get, type PullRequestLists } from './pullRequestLists';
 import type { Repository } from './repositories';
 
-export { Failure, type Remedy } from './failure';
+export { describeGitFailure, Failure, type Remedy } from './failure';
 export { Freshness } from './freshness';
 export { LastLoaded } from './lastLoaded';
 export {
+  describeEmptiness,
   describeFailures,
+  type FailedList,
+  type PullRequest,
+  type PullRequestList,
+  type PullRequestLists,
+  pullRequestLists,
+  titleOf,
+} from './pullRequestLists';
+export {
   idOf,
+  isCloneOf,
   type Recognized,
   type Repository,
   recognizeRepositories,
 } from './repositories';
 
-export interface PullRequest {
-  id: number;
-  title: string;
-  createdBy: string;
-  isDraft: boolean;
-}
-
 /** Every query and action rejects with a {@link Failure}, whatever went wrong. */
 export interface Core {
   isSignedIn(): Promise<boolean>;
-  allActive(repository: Repository): Promise<PullRequest[]>;
+  listsOf(repository: Repository): PullRequestLists;
 }
 
-export interface CoreOptions {
-  /** Where Azure DevOps answers, without a trailing slash. */
+/** Where Azure DevOps answers, without trailing slashes. */
+export interface Addresses {
   address: string;
+  /** It tells who belongs to which group at a host of its own. */
+  identityAddress: string;
+}
+
+export interface CoreOptions extends Addresses {
   /** Gives nothing when the person is signed out, or when the sign-in cannot be renewed without a connection. */
   getAccessToken: () => Promise<string | undefined>;
   /** How many milliseconds an answer may take. */
   timeout?: number;
 }
 
-/** Tells that All Active is empty, or nothing when it is not. */
-export function describeEmptiness(allActive: readonly PullRequest[]): string | undefined {
-  return allActive.length === 0 ? 'No active Pull Requests' : undefined;
-}
-
-export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOptions): Core {
+export function createCore({
+  address,
+  identityAddress,
+  getAccessToken,
+  timeout = 30_000,
+}: CoreOptions): Core {
   async function accessToken(): Promise<string | undefined> {
     const token = await Promise.race([
       getAccessToken().catch((error: Error) => {
@@ -51,13 +60,13 @@ export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOp
       failAfter(timeout, 'VS Code did not tell in time whether you are signed in. Try again.'),
     ]);
     // Any answer from Azure DevOps tells that the connection is not what is missing.
-    if (token === undefined) await reach('', { method: 'HEAD', redirect: 'manual' });
+    if (token === undefined) await reach(`${address}/`, { method: 'HEAD', redirect: 'manual' });
     return token;
   }
 
-  async function reach(path: string, request: RequestInit): Promise<{ response: Response; body: unknown }> {
+  async function reach(url: string, request: RequestInit): Promise<{ response: Response; body: unknown }> {
     try {
-      const response = await fetch(`${address}/${path}`, {
+      const response = await fetch(url, {
         ...request,
         signal: AbortSignal.timeout(timeout),
       });
@@ -73,44 +82,28 @@ export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOp
     }
   }
 
-  /** Asks Azure DevOps for what is at the path within the organization. */
-  async function get<T>(organization: string, path: string): Promise<T> {
+  const get: Get = async <T>(organization: string, path: string, service?: 'identity') => {
     const token = await accessToken();
     if (token === undefined) {
       throw new Failure('You are no longer signed in to Azure DevOps. Sign in again.', 'signIn');
     }
-    const { response, body } = await reach(`${encodeURIComponent(organization)}/${path}`, {
+    const host = service === 'identity' ? identityAddress : address;
+    const { response, body } = await reach(`${host}/${encodeURIComponent(organization)}/${path}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     throwUnlessData(response, body, organization);
     return body as T;
-  }
+  };
 
   return {
     async isSignedIn() {
       return (await accessToken()) !== undefined;
     },
 
-    async allActive({ organization, project, name }) {
-      const { value } = await get<{ value: PullRequestResponse[] }>(
-        organization,
-        `${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(name)}/pullrequests?searchCriteria.status=active&api-version=7.1`,
-      );
-      return value.map(({ pullRequestId, title, createdBy, isDraft }) => ({
-        id: pullRequestId,
-        title,
-        createdBy: createdBy.displayName,
-        isDraft,
-      }));
+    listsOf(repository) {
+      return createPullRequestLists(repository, get);
     },
   };
-}
-
-interface PullRequestResponse {
-  pullRequestId: number;
-  title: string;
-  createdBy: { displayName: string };
-  isDraft: boolean;
 }
 
 /** Keeps no program running for its sake. */

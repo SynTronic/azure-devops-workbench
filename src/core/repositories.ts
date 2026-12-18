@@ -29,22 +29,10 @@ export function idOf({ organization, project, name }: Repository): string {
   return `${organization}/${project}/${name}`.toLowerCase();
 }
 
-/** Tells what went wrong with the open repositories, or nothing when all went well. */
-export function describeFailures(
-  open: readonly Repository[],
-  failures: ReadonlyMap<Repository, string>,
-): string | undefined {
-  const failed = open.filter((repository) => failures.has(repository));
-  if (failed.length === 0) return undefined;
-  if (open.length === 1) return failures.get(failed[0] as Repository);
-  return [...new Set(failed.map((repository) => failures.get(repository)))]
-    .map((failure) => {
-      const names = failed
-        .filter((repository) => failures.get(repository) === failure)
-        .map(({ project, name }) => `${project}/${name}`);
-      return `${names.join(', ')}: ${failure}`;
-    })
-    .join(' ');
+export function isCloneOf(repository: Repository, remoteAddresses: readonly string[]): boolean {
+  return recognizeRepositories([remoteAddresses]).repositories.some(
+    (each) => idOf(each) === idOf(repository),
+  );
 }
 
 function explain(open: readonly (readonly string[])[]): string {

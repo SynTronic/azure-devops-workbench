@@ -10,3 +10,8 @@ export class Failure extends Error {
     super(message);
   }
 }
+
+/** Why the local branches are not known. */
+export function describeGitFailure(error: Error): Failure {
+  return new Failure(`Git did not list your local branches. It answered: ${error.message}`, 'retry');
+}
