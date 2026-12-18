@@ -1,8 +1,12 @@
-export interface Repository {
-  organization: string;
-  project: string;
-  name: string;
-}
+import type { Repository } from './repositories';
+
+export {
+  describeFailures,
+  idOf,
+  type Recognized,
+  type Repository,
+  recognizeRepositories,
+} from './repositories';
 
 export interface PullRequest {
   id: number;
@@ -51,21 +55,6 @@ export function createCore({ address, getAccessToken }: CoreOptions): Core {
       }));
     },
   };
-}
-
-/** Finds the Azure DevOps repository that one of the git remote addresses leads to. */
-export function recognizeRepository(remoteAddresses: readonly string[]): Repository | undefined {
-  for (const address of remoteAddresses) {
-    try {
-      const { hostname, pathname } = new URL(address);
-      if (hostname !== 'dev.azure.com') continue;
-      const [organization, project, git, name] = pathname.slice(1).split('/').map(decodeURIComponent);
-      if (organization && project && git === '_git' && name) return { organization, project, name };
-    } catch {
-      // Not a web address, or one encoded wrongly: another remote may still lead to Azure DevOps.
-    }
-  }
-  return undefined;
 }
 
 interface PullRequestResponse {

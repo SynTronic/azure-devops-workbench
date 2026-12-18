@@ -45,11 +45,6 @@
         "view": "azureDevOpsWorkbench.pullRequests",
         "when": "azureDevOpsWorkbench.state == signedOut",
         "contents": "You are not signed in to Azure DevOps.\n[Sign in](command:azureDevOpsWorkbench.signIn)"
-      },
-      {
-        "view": "azureDevOpsWorkbench.pullRequests",
-        "when": "azureDevOpsWorkbench.state == noRepository",
-        "contents": "No repository cloned from an https://dev.azure.com address is open. Open one to see its Pull Requests."
       }
     ],
     "commands": [

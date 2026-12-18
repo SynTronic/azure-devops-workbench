@@ -1,25 +1,36 @@
 import * as vscode from 'vscode';
-import { type Core, Failure, type PullRequest, type Repository, recognizeRepository } from '../core/index';
+import {
+  type Core,
+  describeFailures,
+  Failure,
+  idOf,
+  type PullRequest,
+  type Repository,
+  recognizeRepositories,
+} from '../core/index';
 import { isSignedIn } from './authentication';
 
 type Node =
+  | { is: 'repository'; repository: Repository }
   | { is: 'allActive'; repository: Repository }
-  | { is: 'pullRequest'; pullRequest: PullRequest }
+  | { is: 'pullRequest'; repository: Repository; pullRequest: PullRequest }
   | { is: 'signIn'; label: string };
 
-/** What the view holds; the welcome texts in package.json are chosen by it. */
-type State = 'signedOut' | 'noRepository' | 'lists';
+/** What the view holds; the welcome text in package.json is chosen by it. */
+type State = 'signedOut' | 'lists';
 
 export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<undefined>();
   private readonly view: vscode.TreeView<Node>;
   private refreshCount = 0;
+  private repositories: Repository[] = [];
+  private readonly failures = new Map<Repository, string>();
 
   readonly onDidChangeTreeData = this.changed.event;
 
   constructor(
     private readonly core: Core,
-    private readonly getRemoteAddresses: () => Promise<string[]>,
+    private readonly getRemoteAddresses: () => Promise<string[][]>,
   ) {
     this.view = vscode.window.createTreeView('azureDevOpsWorkbench.pullRequests', { treeDataProvider: this });
   }
@@ -36,18 +47,33 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   async getChildren(node?: Node): Promise<Node[]> {
     if (!node) return this.getRoots();
-    return node.is === 'allActive' ? this.getAllActive(node.repository) : [];
+    switch (node.is) {
+      case 'repository':
+        return [{ is: 'allActive', repository: node.repository }];
+      case 'allActive':
+        return this.getAllActive(node.repository);
+      default:
+        return [];
+    }
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
     switch (node.is) {
+      case 'repository': {
+        const { organization, project, name } = node.repository;
+        const item = new vscode.TreeItem(name, vscode.TreeItemCollapsibleState.Expanded);
+        item.id = idOf(node.repository);
+        item.description = `${organization}/${project}`;
+        item.iconPath = new vscode.ThemeIcon('repo');
+        return item;
+      }
       case 'allActive': {
         const item = new vscode.TreeItem('All Active', vscode.TreeItemCollapsibleState.Expanded);
-        item.id = node.is;
+        item.id = `${idOf(node.repository)}/allActive`;
         return item;
       }
       case 'pullRequest':
-        return pullRequestItem(node.pullRequest);
+        return pullRequestItem(node.repository, node.pullRequest);
       case 'signIn': {
         const item = new vscode.TreeItem(node.label);
         item.iconPath = new vscode.ThemeIcon('account');
@@ -65,14 +91,17 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       const message = `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`;
       return this.show('lists', [{ is: 'signIn', label: 'Sign in' }], startedAt, message);
     }
-    const repository = recognizeRepository(await this.getRemoteAddresses());
-    if (!repository) return this.show('noRepository', [], startedAt);
-    return this.show('lists', [{ is: 'allActive', repository }], startedAt);
+    const { repositories, explanation } = recognizeRepositories(await this.getRemoteAddresses());
+    const is = repositories.length > 1 ? 'repository' : 'allActive';
+    const roots = repositories.map((repository): Node => ({ is, repository }));
+    return this.show('lists', roots, startedAt, explanation);
   }
 
   private async show(state: State, roots: Node[], startedAt: number, message?: string): Promise<Node[]> {
     // A slower, earlier refresh must not replace what a later one has shown.
     if (startedAt !== this.refreshCount) return roots;
+    this.repositories = roots.flatMap((root) => ('repository' in root ? root.repository : []));
+    this.failures.clear();
     this.view.message = message;
     await vscode.commands.executeCommand('setContext', 'azureDevOpsWorkbench.state', state);
     return roots;
@@ -82,11 +111,13 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     const startedAt = this.refreshCount;
     try {
       const pullRequests = await this.core.allActive(repository);
-      if (startedAt === this.refreshCount) this.view.message = undefined;
-      return pullRequests.map((pullRequest) => ({ is: 'pullRequest', pullRequest }));
+      return pullRequests.map((pullRequest) => ({ is: 'pullRequest', repository, pullRequest }));
     } catch (error) {
       // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
-      if (startedAt === this.refreshCount) this.view.message = (error as Error).message;
+      if (startedAt === this.refreshCount) {
+        this.failures.set(repository, (error as Error).message);
+        this.view.message = describeFailures(this.repositories, this.failures);
+      }
       return error instanceof Failure && error.kind === 'signInRefused'
         ? [{ is: 'signIn', label: 'Sign in with another account' }]
         : [];
@@ -94,10 +125,13 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   }
 }
 
-function pullRequestItem({ id, title, createdBy, isDraft }: PullRequest): vscode.TreeItem {
+function pullRequestItem(
+  repository: Repository,
+  { id, title, createdBy, isDraft }: PullRequest,
+): vscode.TreeItem {
   const item = new vscode.TreeItem(title);
   const origin = `!${id} by ${createdBy}`;
-  item.id = `pullRequest/${id}`;
+  item.id = `${idOf(repository)}/pullRequest/${id}`;
   item.description = isDraft ? `Draft · ${origin}` : origin;
   item.iconPath = new vscode.ThemeIcon(isDraft ? 'git-pull-request-draft' : 'git-pull-request');
   item.tooltip = `${title}\n${item.description}`;
