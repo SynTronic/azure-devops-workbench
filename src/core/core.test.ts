@@ -7,6 +7,7 @@ import {
   describeFailures,
   Failure,
   Freshness,
+  LastLoaded,
   recognizeRepositories,
 } from './index';
 
@@ -229,6 +230,19 @@ describe('whether the person is signed in', () => {
     expect(failure.message).toMatch(/^Azure DevOps could not be reached/);
   });
 
+  test('a sign-in that VS Code never tells about is given up on, and can be retried', async () => {
+    const silent = createCore({
+      address: azureDevOps.address,
+      getAccessToken: () => new Promise(() => {}),
+      timeout: 50,
+    });
+
+    const failure = await failureOf(silent.isSignedIn());
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe('VS Code did not tell in time whether you are signed in. Try again.');
+  });
+
   test('a sign-in that has ended since is a failure that asks to sign in again', async () => {
     const failure = await failureOf(coreWith(async () => undefined).allActive(website));
 
@@ -307,6 +321,63 @@ describe('a lost connection is explained and can be retried', () => {
 
     expect(failure.remedy).toBe('retry');
     expect(failure.message).toMatch(/^Azure DevOps could not be reached, .* The reason: .*timeout/);
+  });
+});
+
+describe('when a list cannot be reloaded', () => {
+  const before = [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }];
+  let lastLoaded: LastLoaded;
+  const load = (how: 'asked for' | 'on its own') =>
+    lastLoaded.load(website, () => core.allActive(website), { onItsOwn: how === 'on its own' });
+
+  beforeEach(async () => {
+    azureDevOps
+      .addRepository('contoso', 'Fabrikam', 'website')
+      .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
+    lastLoaded = new LastLoaded();
+    expect(await load('asked for')).toEqual({ pullRequests: before });
+  });
+
+  test('a reload nobody asked for keeps it through a lost connection, and says that it may be out of date', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    for (const _ of ['first return', 'second return']) {
+      const { pullRequests, failure } = await load('on its own');
+      expect(pullRequests).toEqual(before);
+      expect(failure?.remedy).toBe('retry');
+      expect(failure?.message).toMatch(
+        /^The Pull Requests below were loaded earlier and may be out of date\. Azure DevOps could not be reached, /,
+      );
+    }
+
+    azureDevOps.restoreConnection();
+    expect(await load('on its own')).toEqual({ pullRequests: before });
+  });
+
+  test('a reload that was asked for does not keep it, and it does not come back later', async () => {
+    azureDevOps.loseConnection('before an answer');
+
+    for (const how of ['asked for', 'on its own'] as const) {
+      const { pullRequests, failure } = await load(how);
+      expect(pullRequests).toBeUndefined();
+      expect(failure?.message).not.toContain('out of date');
+    }
+  });
+
+  test('a refused sign-in does not keep it', async () => {
+    azureDevOps.refuseSignIn({ with: 'sign-in page' });
+
+    const { pullRequests, failure } = await load('on its own');
+
+    expect(pullRequests).toBeUndefined();
+    expect(failure?.remedy).toBe('signIn');
+  });
+
+  test('once forgotten it is not kept', async () => {
+    azureDevOps.loseConnection('before an answer');
+    lastLoaded.forget();
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
   });
 });
 

@@ -1,6 +1,9 @@
+import { Failure } from './failure';
 import type { Repository } from './repositories';
 
+export { Failure, type Remedy } from './failure';
 export { Freshness } from './freshness';
+export { LastLoaded } from './lastLoaded';
 export {
   describeFailures,
   idOf,
@@ -36,27 +39,17 @@ export function describeEmptiness(allActive: readonly PullRequest[]): string | u
   return allActive.length === 0 ? 'No active Pull Requests' : undefined;
 }
 
-/** What the person can do about a failure from here. */
-export type Remedy = 'signIn' | 'retry';
-
-/** Why a query or an action did not succeed. Its message is written for the person using the extension. */
-export class Failure extends Error {
-  constructor(
-    message: string,
-    readonly remedy?: Remedy,
-  ) {
-    super(message);
-  }
-}
-
 export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOptions): Core {
   async function accessToken(): Promise<string | undefined> {
-    const token = await getAccessToken().catch((error: Error) => {
-      throw new Failure(
-        `VS Code could not tell whether you are signed in. It answered: ${error.message}`,
-        'signIn',
-      );
-    });
+    const token = await Promise.race([
+      getAccessToken().catch((error: Error) => {
+        throw new Failure(
+          `VS Code could not tell whether you are signed in. It answered: ${error.message}`,
+          'signIn',
+        );
+      }),
+      failAfter(timeout, 'VS Code did not tell in time whether you are signed in. Try again.'),
+    ]);
     // Any answer from Azure DevOps tells that the connection is not what is missing.
     if (token === undefined) await reach('', { method: 'HEAD', redirect: 'manual' });
     return token;
@@ -118,6 +111,13 @@ interface PullRequestResponse {
   title: string;
   createdBy: { displayName: string };
   isDraft: boolean;
+}
+
+/** Keeps no program running for its sake. */
+function failAfter(milliseconds: number, message: string): Promise<never> {
+  return new Promise((_, reject) => {
+    setTimeout(() => reject(new Failure(message, 'retry')), milliseconds).unref();
+  });
 }
 
 function isJson(response: Response): boolean {

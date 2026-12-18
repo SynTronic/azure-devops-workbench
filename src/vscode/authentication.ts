@@ -15,10 +15,13 @@ export async function getAccessToken(): Promise<string | undefined> {
   return session?.accessToken;
 }
 
-/** Lets the person choose the account, so that a refused one can be replaced. Rejects when they give up. */
-export async function signIn(): Promise<void> {
+/**
+ * Lets the person choose the account, so that a refused one can be replaced. Rejects when they give up. Signing in again
+ * asks for a new session: VS Code would otherwise offer the one it has, with the access token that was just refused.
+ */
+export async function signIn({ again }: { again: boolean }): Promise<void> {
   await vscode.authentication.getSession(provider, scopes, {
-    createIfNone: true,
+    ...(again ? { forceNewSession: true } : { createIfNone: true }),
     clearSessionPreference: true,
   });
 }
