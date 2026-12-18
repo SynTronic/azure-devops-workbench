@@ -40,13 +40,13 @@ export class OpenRepositories implements vscode.Disposable {
   /** The addresses of the remotes of each. */
   async getRemoteAddresses(): Promise<string[][]> {
     await this.ready;
-    return this.remoteAddresses;
+    return this.repositories.map(addressesOf);
   }
 
   /** The names of the local branches in every open clone of the repository. */
   async getLocalBranches(repository: Repository): Promise<string[]> {
     await this.ready;
-    const clones = (this.git?.repositories ?? []).filter((each) => isCloneOf(repository, addressesOf(each)));
+    const clones = this.repositories.filter((each) => isCloneOf(repository, addressesOf(each)));
     try {
       const branches = await Promise.all(clones.map((clone) => clone.getBranches({ remote: false })));
       return branches.flat().flatMap(({ name }) => name ?? []);
@@ -73,8 +73,8 @@ export class OpenRepositories implements vscode.Disposable {
     if (exports.enabled) await this.connect(exports.getAPI(1));
   }
 
-  private get remoteAddresses(): string[][] {
-    return (this.git?.repositories ?? []).map(addressesOf);
+  private get repositories(): readonly GitRepository[] {
+    return this.git?.repositories ?? [];
   }
 
   private async connect(git: GitApi): Promise<void> {
@@ -97,10 +97,7 @@ export class OpenRepositories implements vscode.Disposable {
   /** Git reports every change of a repository, such as an edited file; only its addresses and current branch matter. */
   private announce(): void {
     const seen = JSON.stringify(
-      (this.git?.repositories ?? []).map((repository) => [
-        repository.state.HEAD?.name,
-        addressesOf(repository),
-      ]),
+      this.repositories.map((repository) => [repository.state.HEAD?.name, addressesOf(repository)]),
     );
     if (seen === this.lastSeen) return;
     this.lastSeen = seen;

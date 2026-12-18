@@ -63,8 +63,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   refresh({ onItsOwn = false } = {}): void {
     this.refreshesOnItsOwn = onItsOwn;
     this.refreshCount += 1;
-    // A collapsed list is not reloaded now. It must not come back later, for example to another person who signed in.
-    if (!onItsOwn) this.lastLoaded.forget();
+    this.lastLoaded.beginReload({ onItsOwn });
     this.changed.fire(undefined);
   }
 
@@ -159,14 +158,10 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
 
   private async getPullRequests({ list, repository, lists }: Node & { is: 'list' }): Promise<Node[]> {
     const startedAt = this.refreshCount;
-    const { pullRequests, failure } = await this.lastLoaded.load(
-      repository,
-      list,
-      async () =>
-        list === 'localPullRequestBranches'
-          ? lists[list](await this.openRepositories.getLocalBranches(repository))
-          : lists[list](),
-      { onItsOwn: this.refreshesOnItsOwn },
+    const { pullRequests, failure } = await this.lastLoaded.load(repository, list, async () =>
+      list === 'localPullRequestBranches'
+        ? lists[list](await this.openRepositories.getLocalBranches(repository))
+        : lists[list](),
     );
     // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
     if (failure && startedAt === this.refreshCount) {

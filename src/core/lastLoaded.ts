@@ -13,33 +13,39 @@ interface Loaded {
  * must not take a list away because the connection is not back yet.
  */
 export class LastLoaded {
-  private readonly lists = new Map<string, PullRequest[]>();
+  private lists = new Map<string, PullRequest[]>();
+
+  /** A reload the person asked for, such as after signing in, keeps no list, not even one that is not loaded then. */
+  beginReload({ onItsOwn }: { onItsOwn: boolean }): void {
+    if (!onItsOwn) this.forget();
+  }
 
   async load(
     repository: Repository,
     list: PullRequestList,
     query: () => Promise<PullRequest[]>,
-    { onItsOwn }: { onItsOwn: boolean },
   ): Promise<Loaded> {
+    // An answer that comes after the lists were forgotten is forgotten with them.
+    const { lists } = this;
     const id = `${idOf(repository)}/${list}`;
     try {
       const pullRequests = await query();
-      this.lists.set(id, pullRequests);
+      lists.set(id, pullRequests);
       return { pullRequests };
     } catch (error) {
       const failure = error as Failure;
-      const pullRequests = this.lists.get(id);
-      if (onItsOwn && failure.remedy === 'retry' && pullRequests) {
+      const pullRequests = lists.get(id);
+      if (failure.remedy === 'retry' && pullRequests) {
         const warning = 'The Pull Requests below were loaded earlier and may be out of date.';
         return { pullRequests, failure: new Failure(`${warning} ${failure.message}`, failure.remedy) };
       }
-      this.lists.delete(id);
+      lists.delete(id);
       return { failure };
     }
   }
 
   /** To be called when what the lists held must not be shown again. */
   forget(): void {
-    this.lists.clear();
+    this.lists = new Map();
   }
 }

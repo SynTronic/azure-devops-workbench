@@ -578,10 +578,10 @@ describe('a lost connection is explained and can be retried', () => {
 describe('when a list cannot be reloaded', () => {
   const before = [{ id: 1, title: 'Add a search box', createdBy: 'Mira Holt', isDraft: false }];
   let lastLoaded: LastLoaded;
-  const load = (how: 'asked for' | 'on its own') =>
-    lastLoaded.load(website, 'allActive', () => core.listsOf(website).allActive(), {
-      onItsOwn: how === 'on its own',
-    });
+  const load = (how: 'asked for' | 'on its own', list: 'allActive' | 'createdByMe' = 'allActive') => {
+    lastLoaded.beginReload({ onItsOwn: how === 'on its own' });
+    return lastLoaded.load(website, list, () => core.listsOf(website)[list]());
+  };
 
   beforeEach(async () => {
     azureDevOps
@@ -626,17 +626,35 @@ describe('when a list cannot be reloaded', () => {
     expect(failure?.remedy).toBe('signIn');
   });
 
+  test('a reload that was asked for does not keep it even when only another list is loaded then', async () => {
+    await load('asked for', 'createdByMe');
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+
+  test('an answer to a load from before a reload that was asked for is not kept', async () => {
+    let answer = (_: typeof before) => {};
+    const late = lastLoaded.load(
+      website,
+      'allActive',
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    lastLoaded.beginReload({ onItsOwn: false });
+    answer(before);
+    await late;
+    azureDevOps.loseConnection('before an answer');
+
+    expect((await load('on its own')).pullRequests).toBeUndefined();
+  });
+
   test('one list is not kept in place of another', async () => {
     azureDevOps.loseConnection('before an answer');
 
-    const { pullRequests } = await lastLoaded.load(
-      website,
-      'createdByMe',
-      () => core.listsOf(website).createdByMe(),
-      { onItsOwn: true },
-    );
-
-    expect(pullRequests).toBeUndefined();
+    expect((await load('on its own', 'createdByMe')).pullRequests).toBeUndefined();
   });
 
   test('once forgotten it is not kept', async () => {
