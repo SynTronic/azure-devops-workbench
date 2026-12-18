@@ -12,8 +12,11 @@ import { openScreen } from './screen';
 
 const root = join(import.meta.dirname, '..');
 
-/** The oldest VS Code the extension promises to work in, so that a new release of VS Code cannot fail a run. */
-const vscodeVersion = manifest.engines.vscode.replace('^', '');
+/**
+ * The oldest VS Code the extension promises to work in, so that a new release of VS Code cannot fail a run. The weekly
+ * run asks for `stable`, the latest release, to find out what such a release breaks.
+ */
+const vscodeVersion = process.env.FULL_RUN_VSCODE ?? manifest.engines.vscode.replace('^', '');
 
 /** Where a failed run leaves its screenshot. */
 const screenshots = join(root, 'test-results');

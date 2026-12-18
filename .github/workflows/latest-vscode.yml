@@ -1,0 +1,30 @@
+name: Latest VS Code
+
+# CI uses the oldest supported VS Code, so it stays green when a new release breaks the extension. This run does not.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  window:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:window
+        env:
+          FULL_RUN_VSCODE: stable
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: screenshots
+          path: test-results
+          if-no-files-found: ignore
