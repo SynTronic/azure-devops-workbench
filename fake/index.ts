@@ -115,7 +115,8 @@ export async function startFakeAzureDevOps() {
       return;
     }
 
-    // The reference has no page for this. The path and the version are those of Microsoft's own client, the shape is in its
+    // The reference has no page for this. The path is from memory and has not been seen in a real answer yet; the shape is
+    // that of Microsoft's own client:
     // https://github.com/microsoft/azure-devops-node-api/blob/master/api/interfaces/LocationsInterfaces.ts
     if (/^\/[^/]+\/_apis\/connectionData$/.test(url.pathname)) {
       answer(response, 200, { authenticatedUser: { id: identityOf(person).id } });

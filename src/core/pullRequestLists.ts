@@ -70,14 +70,18 @@ export function createPullRequestLists(
 ): PullRequestLists {
   const loadActive = once(async () => {
     const path = `${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(name)}/pullrequests?searchCriteria.status=active&api-version=7.1`;
-    // What is created or completed meanwhile moves the others. So that none is missed, each answer begins a little
-    // before the end of the last one, and what comes again is kept once.
+    // What is created or completed meanwhile moves the others. So each answer begins a little before the end of the last
+    // one, and what comes again is kept once. When nothing comes again, some may have been skipped: start over.
     const active = new Map<number, PullRequestResponse>();
     for (;;) {
       const { value } = await get<{ value: PullRequestResponse[] }>(
         organization,
         `${path}&$top=${answerSize}&$skip=${Math.max(0, active.size - overlap)}`,
       );
+      if (active.size > 0 && !value.some(({ pullRequestId }) => active.has(pullRequestId))) {
+        active.clear();
+        continue;
+      }
       for (const each of value) active.set(each.pullRequestId, each);
       if (value.length < answerSize) return [...active.values()];
     }
@@ -93,11 +97,11 @@ export function createPullRequestLists(
   });
 
   /** Those of the groups the person belongs to, directly or through another group. */
-  async function findMine(me: string, groups: readonly string[]): Promise<Set<string>> {
+  async function myGroupsAmong(me: string, groups: readonly string[]): Promise<Set<string>> {
     const parts = Array.from({ length: Math.ceil(groups.length / groupsAtOnce) }, (_, index) =>
       groups.slice(index * groupsAtOnce, (index + 1) * groupsAtOnce),
     );
-    const mine = await Promise.all(
+    const found = await Promise.all(
       parts.map(async (part) => {
         const { value } = await get<{ value: (IdentityResponse | null)[] }>(
           organization,
@@ -110,7 +114,7 @@ export function createPullRequestLists(
         return identities.filter(({ descriptor }) => memberOf.has(descriptor)).map(({ id }) => id);
       }),
     );
-    return new Set(mine.flat());
+    return new Set(found.flat());
   }
 
   return {
@@ -130,9 +134,9 @@ export function createPullRequestLists(
       const groups = withoutMyVote.flatMap(({ reviewers }) =>
         reviewers.filter(({ isContainer }) => isContainer),
       );
-      const mine = await findMine(me, [...new Set(groups.map(({ id }) => id))]);
+      const myGroups = await myGroupsAmong(me, [...new Set(groups.map(({ id }) => id))]);
       return withoutMyVote
-        .filter(({ reviewers }) => reviewers.some(({ id }) => id === me || mine.has(id)))
+        .filter(({ reviewers }) => reviewers.some(({ id }) => id === me || myGroups.has(id)))
         .map(toPullRequest);
     },
 
@@ -156,7 +160,10 @@ interface PullRequestResponse {
   sourceRefName: string;
   /** Present when the source branch is in a fork. */
   forkSource?: object;
-  /** The Vote is 0 as long as there is none. A container is a group. */
+  /**
+   * The Vote is 0 as long as there is none. A container is a group: the reference calls this field deprecated in favour
+   * of a descriptor, which its samples of this answer do not have.
+   */
   reviewers: { id: string; vote: number; isContainer?: boolean }[];
 }
 
@@ -172,10 +179,14 @@ function toPullRequest({ pullRequestId, title, createdBy, isDraft }: PullRequest
   return { id: pullRequestId, title, createdBy: createdBy.displayName, isDraft };
 }
 
+/** Loads once for all who ask; after a failure the next one to ask loads again. */
 function once<T>(load: () => Promise<T>): () => Promise<T> {
   let loading: Promise<T> | undefined;
   return () => {
-    loading ??= load();
+    loading ??= load().catch((error) => {
+      loading = undefined;
+      throw error;
+    });
     return loading;
   };
 }

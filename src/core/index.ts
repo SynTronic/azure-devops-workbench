@@ -2,7 +2,7 @@ import { Failure } from './failure';
 import { createPullRequestLists, type Get, type PullRequestLists } from './pullRequestLists';
 import type { Repository } from './repositories';
 
-export { Failure, type Remedy } from './failure';
+export { describeFailures, describeGitFailure, type FailedList, Failure, type Remedy } from './failure';
 export { Freshness } from './freshness';
 export { LastLoaded } from './lastLoaded';
 export {
@@ -14,11 +14,8 @@ export {
   titleOf,
 } from './pullRequestLists';
 export {
-  describeFailures,
-  type FailedList,
   idOf,
-  localBranchesOf,
-  type OpenRepository,
+  isCloneOf,
   type Recognized,
   type Repository,
   recognizeRepositories,

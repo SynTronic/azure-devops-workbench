@@ -5,10 +5,11 @@ import {
   createCore,
   describeEmptiness,
   describeFailures,
+  describeGitFailure,
   Failure,
   Freshness,
+  isCloneOf,
   LastLoaded,
-  localBranchesOf,
   type PullRequestList,
   pullRequestLists,
   recognizeRepositories,
@@ -179,23 +180,19 @@ describe('Local Pull Request Branches', () => {
   });
 
   test('takes the branches of every open clone of the repository, and of no other', () => {
-    const open = [
-      {
-        remoteAddresses: ['https://dev.azure.com/contoso/Fabrikam/_git/website'],
-        localBranches: ['main', 'feature/search'],
-      },
-      {
-        remoteAddresses: ['git@ssh.dev.azure.com:v3/Contoso/fabrikam/Website'],
-        localBranches: ['main', 'feature/menu'],
-      },
-      {
-        remoteAddresses: ['https://dev.azure.com/contoso/Fabrikam/_git/api'],
-        localBranches: ['feature/elsewhere'],
-      },
-      { remoteAddresses: ['https://github.com/contoso/tools.git'], localBranches: ['feature/tools'] },
-    ];
+    expect(isCloneOf(website, ['https://dev.azure.com/contoso/Fabrikam/_git/website'])).toBe(true);
+    expect(isCloneOf(website, ['git@ssh.dev.azure.com:v3/Contoso/fabrikam/Website'])).toBe(true);
+    expect(isCloneOf(website, ['https://dev.azure.com/contoso/Fabrikam/_git/api'])).toBe(false);
+    expect(isCloneOf(website, ['https://github.com/contoso/website.git'])).toBe(false);
+  });
 
-    expect(localBranchesOf(website, open)).toEqual(['main', 'feature/search', 'feature/menu']);
+  test('when Git does not tell the branches, its reason is told and it can be retried', () => {
+    const failure = describeGitFailure(new Error('The repository is locked.'));
+
+    expect(failure.remedy).toBe('retry');
+    expect(failure.message).toBe(
+      'Git did not list your local branches. It answered: The repository is locked.',
+    );
   });
 });
 
@@ -252,12 +249,17 @@ describe('a list longer than one answer', () => {
       expect(ids).toEqual(Array.from({ length: 250 }, (_, index) => 250 - index));
     });
 
-    test('misses none that is still active when some are completed', async () => {
+    test.each([3, 60])('misses none that is still active when %i are completed', async (count) => {
+      const completed = Array.from({ length: count }, (_, index) => 250 - index);
+
       const ids = await idsWhen(() => {
-        for (const id of [250, 240, 230]) repository.completePullRequest(id);
+        for (const id of completed) repository.completePullRequest(id);
       });
 
-      expect(ids).toEqual(Array.from({ length: 250 }, (_, index) => 250 - index));
+      expect(ids).toEqual(
+        expect.arrayContaining(Array.from({ length: 250 - count }, (_, index) => index + 1)),
+      );
+      expect(new Set(ids).size).toBe(ids.length);
     });
   });
 });
@@ -547,6 +549,15 @@ describe('a lost connection is explained and can be retried', () => {
 
     azureDevOps.restoreConnection();
     expect(await core.listsOf(website).allActive()).toMatchObject([{ title: 'Add a search box' }]);
+  });
+
+  test('a list first asked for after the connection is back does not repeat the failure', async () => {
+    const lists = core.listsOf(website);
+    azureDevOps.loseConnection('before an answer');
+    await failureOf(lists.allActive());
+
+    azureDevOps.restoreConnection();
+    expect(await lists.createdByMe()).toMatchObject([{ title: 'Add a search box' }]);
   });
 
   test('no answer comes', async () => {

@@ -8,7 +8,6 @@ import {
   Freshness,
   idOf,
   LastLoaded,
-  localBranchesOf,
   type PullRequest,
   type PullRequestList,
   type PullRequestLists,
@@ -64,6 +63,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   refresh({ onItsOwn = false } = {}): void {
     this.refreshesOnItsOwn = onItsOwn;
     this.refreshCount += 1;
+    // A collapsed list is not reloaded now. It must not come back later, for example to another person who signed in.
+    if (!onItsOwn) this.lastLoaded.forget();
     this.changed.fire(undefined);
   }
 
@@ -163,7 +164,7 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
       list,
       async () =>
         list === 'localPullRequestBranches'
-          ? lists[list](localBranchesOf(repository, await this.openRepositories.getAll()))
+          ? lists[list](await this.openRepositories.getLocalBranches(repository))
           : lists[list](),
       { onItsOwn: this.refreshesOnItsOwn },
     );

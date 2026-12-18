@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { Failure, type OpenRepository } from '../core/index';
+import { describeGitFailure, isCloneOf, type Repository } from '../core/index';
 
 /** The part of the interface of VS Code's built-in Git extension that is used here. */
 interface GitExtension {
@@ -43,20 +43,15 @@ export class OpenRepositories implements vscode.Disposable {
     return this.remoteAddresses;
   }
 
-  async getAll(): Promise<OpenRepository[]> {
+  /** The names of the local branches in every open clone of the repository. */
+  async getLocalBranches(repository: Repository): Promise<string[]> {
     await this.ready;
+    const clones = (this.git?.repositories ?? []).filter((each) => isCloneOf(repository, addressesOf(each)));
     try {
-      return await Promise.all(
-        (this.git?.repositories ?? []).map(async (repository) => ({
-          remoteAddresses: addressesOf(repository),
-          localBranches: (await repository.getBranches({ remote: false })).flatMap(({ name }) => name ?? []),
-        })),
-      );
+      const branches = await Promise.all(clones.map((clone) => clone.getBranches({ remote: false })));
+      return branches.flat().flatMap(({ name }) => name ?? []);
     } catch (error) {
-      throw new Failure(
-        `Git did not list your local branches. It answered: ${(error as Error).message}`,
-        'retry',
-      );
+      throw describeGitFailure(error as Error);
     }
   }
 

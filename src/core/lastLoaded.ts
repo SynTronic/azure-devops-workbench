@@ -38,7 +38,7 @@ export class LastLoaded {
     }
   }
 
-  /** To be called when the lists are no longer shown. */
+  /** To be called when what the lists held must not be shown again. */
   forget(): void {
     this.lists.clear();
   }
