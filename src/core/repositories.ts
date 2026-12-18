@@ -1,7 +1,21 @@
+import { type PullRequestList, pullRequestLists, titleOf } from './pullRequestLists';
+
 export interface Repository {
   organization: string;
   project: string;
   name: string;
+}
+
+/** A repository open in VS Code, as git knows it. */
+export interface OpenRepository {
+  remoteAddresses: readonly string[];
+  localBranches: readonly string[];
+}
+
+export interface FailedList {
+  repository: Repository;
+  list: PullRequestList;
+  message: string;
 }
 
 export interface Recognized {
@@ -29,21 +43,36 @@ export function idOf({ organization, project, name }: Repository): string {
   return `${organization}/${project}/${name}`.toLowerCase();
 }
 
-/** Tells what went wrong with the open repositories, or nothing when all went well. */
+/** The names of the local branches in every open clone of the repository, each once. */
+export function localBranchesOf(repository: Repository, open: readonly OpenRepository[]): string[] {
+  const clones = open.filter(({ remoteAddresses }) =>
+    recognizeRepositories([remoteAddresses]).repositories.some((each) => idOf(each) === idOf(repository)),
+  );
+  return [...new Set(clones.flatMap(({ localBranches }) => localBranches))];
+}
+
+/** Tells what went wrong with the lists of the open repositories, or nothing when all went well. */
 export function describeFailures(
   open: readonly Repository[],
-  failures: ReadonlyMap<Repository, string>,
+  failures: readonly FailedList[],
 ): string | undefined {
-  const failed = open.filter((repository) => failures.has(repository));
-  if (failed.length === 0) return undefined;
-  if (open.length === 1) return failures.get(failed[0] as Repository);
-  return [...new Set(failed.map((repository) => failures.get(repository)))]
-    .map((failure) => {
-      const names = failed
-        .filter((repository) => failures.get(repository) === failure)
-        .map(({ project, name }) => `${project}/${name}`);
-      return `${names.join(', ')}: ${failure}`;
-    })
+  const messages = new Map<string, string[]>();
+  for (const repository of open) {
+    const ofRepository = failures.filter((each) => each.repository === repository);
+    for (const message of new Set(ofRepository.map((each) => each.message))) {
+      const failed = pullRequestLists.filter((list) =>
+        ofRepository.some((each) => each.list === list && each.message === message),
+      );
+      // When all of them failed, it is the repository that did.
+      const lists = failed.length < pullRequestLists.length ? failed.map(titleOf).join(', ') : '';
+      const name = open.length > 1 ? `${repository.project}/${repository.name}` : '';
+      const place = name && lists ? `${name} (${lists})` : name || lists;
+      messages.set(message, [...(messages.get(message) ?? []), place]);
+    }
+  }
+  if (messages.size === 0) return undefined;
+  return [...messages]
+    .map(([message, places]) => (places.join('') ? `${places.join(', ')}: ${message}` : message))
     .join(' ');
 }
 

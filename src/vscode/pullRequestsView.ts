@@ -3,20 +3,27 @@ import {
   type Core,
   describeEmptiness,
   describeFailures,
+  type FailedList,
   type Failure,
   Freshness,
   idOf,
   LastLoaded,
+  localBranchesOf,
   type PullRequest,
+  type PullRequestList,
+  type PullRequestLists,
+  pullRequestLists,
   type Remedy,
   type Repository,
   recognizeRepositories,
+  titleOf,
 } from '../core/index';
+import type { OpenRepositories } from './git';
 
 type Node =
-  | { is: 'repository'; repository: Repository }
-  | { is: 'allActive'; repository: Repository }
-  | { is: 'pullRequest'; repository: Repository; pullRequest: PullRequest }
+  | { is: 'repository'; repository: Repository; lists: PullRequestLists }
+  | { is: 'list'; list: PullRequestList; repository: Repository; lists: PullRequestLists }
+  | { is: 'pullRequest'; list: PullRequestList; repository: Repository; pullRequest: PullRequest }
   | { is: 'empty'; label: string }
   | { is: 'remedy'; remedy: Remedy };
 
@@ -43,13 +50,13 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
   private readonly freshness = new Freshness();
   private readonly lastLoaded = new LastLoaded();
   private repositories: Repository[] = [];
-  private readonly failures = new Map<Repository, string>();
+  private failures: FailedList[] = [];
 
   readonly onDidChangeTreeData = this.changed.event;
 
   constructor(
     private readonly core: Core,
-    private readonly getRemoteAddresses: () => Promise<string[][]>,
+    private readonly openRepositories: OpenRepositories,
   ) {
     this.view = vscode.window.createTreeView('azureDevOpsWorkbench.pullRequests', { treeDataProvider: this });
   }
@@ -84,13 +91,13 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
         item.iconPath = new vscode.ThemeIcon('repo');
         return item;
       }
-      case 'allActive': {
-        const item = new vscode.TreeItem('All Active', vscode.TreeItemCollapsibleState.Expanded);
-        item.id = `${idOf(node.repository)}/allActive`;
+      case 'list': {
+        const item = new vscode.TreeItem(titleOf(node.list), vscode.TreeItemCollapsibleState.Expanded);
+        item.id = `${idOf(node.repository)}/${node.list}`;
         return item;
       }
       case 'pullRequest':
-        return pullRequestItem(node.repository, node.pullRequest);
+        return pullRequestItem(node);
       case 'empty':
         return new vscode.TreeItem(node.label);
       case 'remedy': {
@@ -107,9 +114,9 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     if (!node) return this.getRoots();
     switch (node.is) {
       case 'repository':
-        return [{ is: 'allActive', repository: node.repository }];
-      case 'allActive':
-        return this.getAllActive(node.repository);
+        return listNodes(node.repository, node.lists);
+      case 'list':
+        return this.getPullRequests(node);
       default:
         return [];
     }
@@ -126,57 +133,70 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
         return this.show('lists', remedyNodes(failure), startedAt, failure.message);
       }
     }
-    const { repositories, explanation } = recognizeRepositories(await this.getRemoteAddresses());
-    const is = repositories.length > 1 ? 'repository' : 'allActive';
-    const roots = repositories.map((repository): Node => ({ is, repository }));
+    const { repositories, explanation } = recognizeRepositories(
+      await this.openRepositories.getRemoteAddresses(),
+    );
+    const roots = repositories.flatMap((repository): Node[] => {
+      const lists = this.core.listsOf(repository);
+      return repositories.length > 1
+        ? [{ is: 'repository', repository, lists }]
+        : listNodes(repository, lists);
+    });
     return this.show('lists', roots, startedAt, explanation);
   }
 
   private async show(state: State, roots: Node[], startedAt: number, message?: string): Promise<Node[]> {
     // A slower, earlier refresh must not replace what a later one has shown.
     if (startedAt !== this.refreshCount) return roots;
-    this.repositories = roots.flatMap((root) => ('repository' in root ? root.repository : []));
+    this.repositories = [...new Set(roots.flatMap((root) => ('repository' in root ? root.repository : [])))];
     if (this.repositories.length === 0) this.lastLoaded.forget();
-    this.failures.clear();
+    this.failures = [];
     this.view.message = message;
     await vscode.commands.executeCommand('setContext', 'azureDevOpsWorkbench.state', state);
     return roots;
   }
 
-  private async getAllActive(repository: Repository): Promise<Node[]> {
+  private async getPullRequests({ list, repository, lists }: Node & { is: 'list' }): Promise<Node[]> {
     const startedAt = this.refreshCount;
     const { pullRequests, failure } = await this.lastLoaded.load(
       repository,
-      () => this.core.allActive(repository),
+      list,
+      async () =>
+        list === 'localPullRequestBranches'
+          ? lists[list](localBranchesOf(repository, await this.openRepositories.getAll()))
+          : lists[list](),
       { onItsOwn: this.refreshesOnItsOwn },
     );
     // An answer to an earlier refresh may arrive late, for example for the account that was just replaced.
     if (failure && startedAt === this.refreshCount) {
-      this.failures.set(repository, failure.message);
+      this.failures.push({ repository, list, message: failure.message });
       this.view.message = describeFailures(this.repositories, this.failures);
     }
     const nodes = failure ? remedyNodes(failure) : [];
     if (!pullRequests) return nodes;
-    const emptiness = describeEmptiness(pullRequests);
+    const emptiness = describeEmptiness(list, pullRequests);
     if (emptiness) return [...nodes, { is: 'empty', label: emptiness }];
     return [
       ...nodes,
-      ...pullRequests.map((pullRequest): Node => ({ is: 'pullRequest', repository, pullRequest })),
+      ...pullRequests.map((pullRequest): Node => ({ is: 'pullRequest', list, repository, pullRequest })),
     ];
   }
+}
+
+function listNodes(repository: Repository, lists: PullRequestLists): Node[] {
+  return pullRequestLists.map((list) => ({ is: 'list', list, repository, lists }));
 }
 
 function remedyNodes({ remedy }: Failure): Node[] {
   return remedy ? [{ is: 'remedy', remedy }] : [];
 }
 
-function pullRequestItem(
-  repository: Repository,
-  { id, title, createdBy, isDraft }: PullRequest,
-): vscode.TreeItem {
+function pullRequestItem({ list, repository, pullRequest }: Node & { is: 'pullRequest' }): vscode.TreeItem {
+  const { id, title, createdBy, isDraft } = pullRequest;
   const item = new vscode.TreeItem(title);
   const origin = `!${id} by ${createdBy}`;
-  item.id = `${idOf(repository)}/pullRequest/${id}`;
+  // One Pull Request may be in several lists.
+  item.id = `${idOf(repository)}/${list}/${id}`;
   item.description = isDraft ? `Draft · ${origin}` : origin;
   item.iconPath = new vscode.ThemeIcon(isDraft ? 'git-pull-request-draft' : 'git-pull-request');
   item.tooltip = `${title}\n${item.description}`;

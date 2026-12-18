@@ -27,13 +27,16 @@ interface WindowSetup {
   remoteAddress: string;
 }
 
+/** Runs Git in the open repository, as the developer would in a terminal. */
+type Git = (...command: string[]) => void;
+
 /**
  * Opens a VS Code window with the extension, the stand-in account and a repository, hands it to the run and closes
  * it afterwards. The developer's own settings, extensions and windows stay out of it.
  */
 export async function inWindow(
   { azureDevOps, remoteAddress }: WindowSetup,
-  run: (window: Page) => Promise<void>,
+  run: (window: Page, git: Git) => Promise<void>,
 ): Promise<void> {
   const name = expect.getState().currentTestName ?? 'full run';
   const screenshot = join(screenshots, `${name.replaceAll(/\W+/g, '-')}.png`);
@@ -52,10 +55,25 @@ export async function inWindow(
       writeSettings(at('user')),
     ]);
     const environment = { ...ownEnvironment(), ...screen.environment };
-    execFileSync('git', ['init', '--quiet', at('website')], { env: environment });
-    execFileSync('git', ['-C', at('website'), 'remote', 'add', 'origin', remoteAddress], {
-      env: environment,
-    });
+    const git: Git = (...command) => {
+      execFileSync('git', ['-C', at('website'), ...command], { env: environment, stdio: 'pipe' });
+    };
+    await mkdir(at('website'));
+    git('init', '--quiet', '--initial-branch=main');
+    git('remote', 'add', 'origin', remoteAddress);
+    // Git has no branch before the first commit.
+    git(
+      '-c',
+      'user.name=Mira Holt',
+      '-c',
+      'user.email=mira@contoso.example',
+      '-c',
+      'commit.gpgSign=false',
+      'commit',
+      '--quiet',
+      '--allow-empty',
+      '--message=Start',
+    );
 
     const vscode = await _electron.launch({
       executablePath: await downloadAndUnzipVSCode({
@@ -79,14 +97,15 @@ export async function inWindow(
       ],
       env: {
         ...environment,
-        FAKE_AZURE_DEVOPS_ADDRESS: azureDevOps.address,
-        STAND_IN_ACCOUNT_TOKEN: azureDevOps.issueToken(),
+        FAKE_AZURE_DEVOPS_ADDRESS: azureDevOps.addresses.address,
+        FAKE_AZURE_DEVOPS_IDENTITY_ADDRESS: azureDevOps.addresses.identityAddress,
+        STAND_IN_ACCOUNT_TOKEN: azureDevOps.issueToken('Mira Holt'),
       },
     });
     try {
       const window = await vscode.firstWindow();
       try {
-        await run(window);
+        await run(window, git);
       } catch (error) {
         // A window that has crashed has no picture to give; the run's own error matters more.
         await window.screenshot({ path: screenshot }).catch(() => {});

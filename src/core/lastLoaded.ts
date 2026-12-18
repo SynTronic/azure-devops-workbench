@@ -1,5 +1,5 @@
 import { Failure } from './failure';
-import type { PullRequest } from './index';
+import type { PullRequest, PullRequestList } from './pullRequestLists';
 import { idOf, type Repository } from './repositories';
 
 interface Loaded {
@@ -17,10 +17,11 @@ export class LastLoaded {
 
   async load(
     repository: Repository,
+    list: PullRequestList,
     query: () => Promise<PullRequest[]>,
     { onItsOwn }: { onItsOwn: boolean },
   ): Promise<Loaded> {
-    const id = idOf(repository);
+    const id = `${idOf(repository)}/${list}`;
     try {
       const pullRequests = await query();
       this.lists.set(id, pullRequests);
