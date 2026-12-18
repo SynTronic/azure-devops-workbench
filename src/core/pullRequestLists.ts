@@ -178,15 +178,19 @@ export function createPullRequestLists(
 
     async waitingForMyReview() {
       const [active, me] = await Promise.all([loadActive(), loadMe()]);
-      const withoutMyVote = active.filter(
-        ({ isDraft, reviewers }) => !isDraft && !reviewers.some(({ id, vote }) => id === me && vote !== 0),
-      );
-      const groups = withoutMyVote.flatMap(({ reviewers }) =>
-        reviewers.filter(({ isContainer }) => isContainer),
-      );
-      const myGroups = await myGroupsAmong(me, [...new Set(groups.map(({ id }) => id))]);
-      return withoutMyVote
-        .filter(({ reviewers }) => reviewers.some(({ id }) => id === me || myGroups.has(id)))
+      const unanswered = active.filter(({ isDraft, reviewers }) => {
+        const asReviewer = reviewers.find(({ id }) => id === me);
+        return !isDraft && !asReviewer?.vote && !asReviewer?.hasDeclined;
+      });
+      // With a group as the Reviewer, the author waits for the others in it.
+      const groupsFor = ({ createdBy, reviewers }: PullRequestResponse) =>
+        createdBy.id === me ? [] : reviewers.filter(({ isContainer }) => isContainer).map(({ id }) => id);
+      const myGroups = await myGroupsAmong(me, [...new Set(unanswered.flatMap(groupsFor))]);
+      return unanswered
+        .filter(
+          (each) =>
+            each.reviewers.some(({ id }) => id === me) || groupsFor(each).some((id) => myGroups.has(id)),
+        )
         .map(toPullRequest);
     },
 
@@ -214,7 +218,7 @@ interface PullRequestResponse {
    * The Vote is 0 as long as there is none. A container is a group: the reference calls this field deprecated in favour
    * of a descriptor, which its samples of this answer do not have.
    */
-  reviewers: { id: string; vote: number; isContainer?: boolean }[];
+  reviewers: { id: string; vote: number; hasDeclined?: boolean; isContainer?: boolean }[];
 }
 
 /** https://learn.microsoft.com/en-us/rest/api/azure/devops/ims/identities/read-identities?view=azure-devops-rest-7.1 */

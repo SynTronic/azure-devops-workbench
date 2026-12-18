@@ -154,12 +154,43 @@ describe('Waiting For My Review', () => {
     );
   });
 
-  test('when groups cannot be asked about, it fails rather than miss some, and the other lists do not', async () => {
+  test('leaves out what the person has declined to review, also when their group is a Reviewer', async () => {
     repository.addPullRequest({
-      title: 'For my group',
+      title: 'Declined',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Mira Holt': 'declined', 'Website Team': 0 },
+    });
+    repository.addPullRequest({
+      title: 'Declined by Jonas',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Jonas Field': 'declined', 'Website Team': 0 },
+    });
+
+    expect(await waiting()).toEqual(['Declined by Jonas']);
+  });
+
+  test('holds a Pull Request of the person only when they are a Reviewer themselves', async () => {
+    repository.addPullRequest({
+      title: 'Mine, for my group',
       createdBy: 'Mira Holt',
       reviewers: { 'Website Team': 0 },
     });
+    repository.addPullRequest({
+      title: 'Mine, for me',
+      createdBy: 'Mira Holt',
+      reviewers: { 'Mira Holt': 0, 'Website Team': 0 },
+    });
+
+    expect(await waiting()).toEqual(['Mine, for me']);
+  });
+
+  test('when groups cannot be asked about, it fails rather than miss some, and the other lists do not', async () => {
+    repository.addPullRequest({
+      title: 'For my group',
+      createdBy: 'Ada Brook',
+      reviewers: { 'Website Team': 0 },
+    });
+    repository.addPullRequest({ title: 'Mine', createdBy: 'Mira Holt' });
     const token = azureDevOps.issueToken('Mira Holt');
     const lists = createCore({
       ...azureDevOps.addresses,
@@ -169,7 +200,7 @@ describe('Waiting For My Review', () => {
 
     expect((await failureOf(lists.waitingForMyReview())).remedy).toBe('retry');
     expect(await lists.createdByMe()).toHaveLength(1);
-    expect(await lists.allActive()).toHaveLength(1);
+    expect(await lists.allActive()).toHaveLength(2);
   });
 });
 

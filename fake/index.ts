@@ -7,8 +7,8 @@ interface NewPullRequest {
   createdBy: string;
   isDraft?: boolean;
   status?: 'active' | 'completed' | 'abandoned';
-  /** The Vote of each Reviewer, a person or a group; 0 when there is none yet. */
-  reviewers?: Record<string, number>;
+  /** The Vote of each Reviewer, a person or a group; 0 when there is none yet. A person may also have declined. */
+  reviewers?: Record<string, number | 'declined'>;
   sourceBranch?: string;
   /** Whether the source branch is in a fork of the repository. */
   isFromFork?: boolean;
@@ -26,8 +26,8 @@ interface PullRequestResponse {
   sourceRefName: string;
   forkSource?: { name: string };
   createdBy: { id: string; displayName: string };
-  /** For the Votes see https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/create-pull-request-reviewer?view=azure-devops-rest-7.1 */
-  reviewers: { id: string; displayName: string; vote: number; isContainer?: true }[];
+  /** For the Votes and `hasDeclined` see https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-reviewers/create-pull-request-reviewer?view=azure-devops-rest-7.1 */
+  reviewers: { id: string; displayName: string; vote: number; hasDeclined: boolean; isContainer?: true }[];
 }
 
 interface Identity {
@@ -232,7 +232,12 @@ export async function startFakeAzureDevOps() {
             createdBy: toIdentityRef(identityOf(createdBy)),
             reviewers: Object.entries(reviewers).map(([name, vote]) => {
               const identity = identityOf(name);
-              return { ...toIdentityRef(identity), vote, ...(identity.members && { isContainer: true }) };
+              return {
+                ...toIdentityRef(identity),
+                vote: vote === 'declined' ? 0 : vote,
+                hasDeclined: vote === 'declined',
+                ...(identity.members && { isContainer: true }),
+              };
             }),
           });
           return lastPullRequestId;
