@@ -281,10 +281,7 @@ describe('a lost connection is explained and can be retried', () => {
       .addPullRequest({ title: 'Add a search box', createdBy: 'Mira Holt' });
   });
 
-  test.each([
-    ['before an answer', 'before an answer'],
-    ['in the middle of an answer', 'within an answer'],
-  ] as const)('lost %s', async (_, when) => {
+  test.each(['before an answer', 'within an answer'] as const)('lost %s', async (when) => {
     azureDevOps.loseConnection(when);
 
     const failure = await failureOf(core.allActive(website));

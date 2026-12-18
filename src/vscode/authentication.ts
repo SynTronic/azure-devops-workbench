@@ -6,8 +6,9 @@ const provider = 'microsoft';
 const scopes = ['499b84ac-1321-427f-aa17-267ca6975798/.default', 'offline_access'];
 
 /**
- * Gives nothing when the person is signed out, and rejects when VS Code cannot tell. VS Code keeps the session between
- * its restarts, so nothing is stored here.
+ * Gives nothing when the person is signed out, and also when VS Code cannot renew an expired session without a
+ * connection: it keeps that reason to itself. Rejects when VS Code cannot tell. VS Code keeps the session between its
+ * restarts, so nothing is stored here.
  */
 export async function getAccessToken(): Promise<string | undefined> {
   const session = await vscode.authentication.getSession(provider, scopes, { silent: true });

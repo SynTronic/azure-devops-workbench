@@ -25,7 +25,7 @@ export interface Core {
 export interface CoreOptions {
   /** Where Azure DevOps answers, without a trailing slash. */
   address: string;
-  /** Gives nothing when the person is signed out. */
+  /** Gives nothing when the person is signed out, or when the sign-in cannot be renewed without a connection. */
   getAccessToken: () => Promise<string | undefined>;
   /** How many milliseconds an answer may take. */
   timeout?: number;
@@ -51,17 +51,13 @@ export class Failure extends Error {
 
 export function createCore({ address, getAccessToken, timeout = 30_000 }: CoreOptions): Core {
   async function accessToken(): Promise<string | undefined> {
-    let token: string | undefined;
-    try {
-      token = await getAccessToken();
-    } catch (error) {
+    const token = await getAccessToken().catch((error: Error) => {
       throw new Failure(
-        `VS Code could not tell whether you are signed in. It answered: ${(error as Error).message}`,
+        `VS Code could not tell whether you are signed in. It answered: ${error.message}`,
         'signIn',
       );
-    }
-    // Without a connection VS Code cannot renew a sign-in and gives no token either, as if the person were signed out.
-    // Any answer from Azure DevOps rules that out.
+    });
+    // Any answer from Azure DevOps tells that the connection is not what is missing.
     if (token === undefined) await reach('', { method: 'HEAD', redirect: 'manual' });
     return token;
   }

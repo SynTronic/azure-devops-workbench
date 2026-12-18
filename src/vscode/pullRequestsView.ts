@@ -60,16 +60,8 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
     this.changed.dispose();
   }
 
-  async getChildren(node?: Node): Promise<Node[]> {
-    if (!node) return this.freshness.whileLoading(() => this.getRoots());
-    switch (node.is) {
-      case 'repository':
-        return [{ is: 'allActive', repository: node.repository }];
-      case 'allActive':
-        return this.freshness.whileLoading(() => this.getAllActive(node.repository));
-      default:
-        return [];
-    }
+  getChildren(node?: Node): Promise<Node[]> {
+    return this.freshness.whileLoading(() => this.load(node));
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
@@ -98,6 +90,18 @@ export class PullRequestsView implements vscode.TreeDataProvider<Node>, vscode.D
         item.command = { command, title: label };
         return item;
       }
+    }
+  }
+
+  private async load(node?: Node): Promise<Node[]> {
+    if (!node) return this.getRoots();
+    switch (node.is) {
+      case 'repository':
+        return [{ is: 'allActive', repository: node.repository }];
+      case 'allActive':
+        return this.getAllActive(node.repository);
+      default:
+        return [];
     }
   }
 
